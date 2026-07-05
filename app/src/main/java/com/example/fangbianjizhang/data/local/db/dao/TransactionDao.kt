@@ -33,6 +33,17 @@ data class CategoryTotal(
     val total: Long
 )
 
+/** 转账按流向（转出账户 → 转入账户）聚合 */
+data class TransferFlowStat(
+    val from_account_id: Long,
+    val from_account_name: String,
+    val to_account_id: Long?,
+    val to_account_name: String?,
+    val total: Long,
+    val fee_total: Long,
+    val count: Int
+)
+
 @Dao
 interface TransactionDao {
     @Query("""
@@ -50,8 +61,28 @@ interface TransactionDao {
     """)
     fun getByDateRange(start: Long, end: Long): Flow<List<TransactionWithCategory>>
 
+    /** 某账户的全部交易（含作为转账转入方的记录），按时间倒序 */
+    @Query("""
+        SELECT t.id, t.type, t.amount, t.category_id, t.account_id,
+               t.target_account_id, t.fee, t.counterparty, t.due_date,
+               t.note, t.image_uri, t.transaction_date, t.recurring_id,
+               c.name AS category_name, c.icon AS category_icon,
+               pc.name AS parent_category_name
+        FROM transactions t
+        LEFT JOIN categories c ON t.category_id = c.id
+        LEFT JOIN categories pc ON c.parent_id = pc.id
+        WHERE t.is_deleted = 0
+          AND (t.account_id = :accountId OR t.target_account_id = :accountId)
+        ORDER BY t.transaction_date DESC
+    """)
+    fun getByAccount(accountId: Long): Flow<List<TransactionWithCategory>>
+
     @Query("SELECT * FROM transactions WHERE id = :id")
     fun getById(id: Long): Flow<TransactionEntity?>
+
+    /** 一次性读取（可在事务内安全使用） */
+    @Query("SELECT * FROM transactions WHERE id = :id")
+    suspend fun getByIdOnce(id: Long): TransactionEntity?
 
     @Insert
     suspend fun insert(entity: TransactionEntity): Long
@@ -62,21 +93,24 @@ interface TransactionDao {
     @Query("UPDATE transactions SET is_deleted = 1, deleted_at = :now WHERE id = :id")
     suspend fun softDelete(id: Long, now: Long)
 
+    /** 按一级分类统计；未选分类的交易归入"未分类"（id = -1），保证分项之和 = 总额 */
     @Query("""
-        SELECT pc.id AS category_id, pc.name AS category_name,
-               pc.icon AS category_icon, SUM(t.amount) AS total
+        SELECT COALESCE(pc.id, -1) AS category_id,
+               COALESCE(pc.name, '未分类') AS category_name,
+               COALESCE(pc.icon, '❓') AS category_icon,
+               SUM(t.amount) AS total
         FROM transactions t
-        JOIN categories c ON t.category_id = c.id
-        JOIN categories pc ON COALESCE(c.parent_id, c.id) = pc.id
+        LEFT JOIN categories c ON t.category_id = c.id
+        LEFT JOIN categories pc ON COALESCE(c.parent_id, c.id) = pc.id
         WHERE t.is_deleted = 0
           AND t.type = :type
           AND t.transaction_date BETWEEN :start AND :end
-          AND pc.parent_id IS NULL
-        GROUP BY pc.id
+        GROUP BY COALESCE(pc.id, -1)
         ORDER BY total DESC
     """)
     fun getCategoryStats(start: Long, end: Long, type: String): Flow<List<CategoryTotal>>
 
+    /** 子分类统计；直接记在父分类上的交易以"直接记录"行展示，保证子项合计 = 父项合计 */
     @Query("""
         SELECT c.id AS category_id, c.name AS category_name,
                c.icon AS category_icon, SUM(t.amount) AS total
@@ -86,6 +120,16 @@ interface TransactionDao {
           AND t.type = :type
           AND t.transaction_date BETWEEN :start AND :end
           AND c.parent_id = :parentId
+        GROUP BY c.id
+        UNION ALL
+        SELECT c.id AS category_id, '直接记录' AS category_name,
+               c.icon AS category_icon, SUM(t.amount) AS total
+        FROM transactions t
+        JOIN categories c ON t.category_id = c.id
+        WHERE t.is_deleted = 0
+          AND t.type = :type
+          AND t.transaction_date BETWEEN :start AND :end
+          AND c.id = :parentId
         GROUP BY c.id
         ORDER BY total DESC
     """)
@@ -107,4 +151,31 @@ interface TransactionDao {
           AND transaction_date BETWEEN :start AND :end
     """)
     fun getTotalByType(start: Long, end: Long, type: String): Flow<Long>
+
+    /** 转账按流向聚合统计（账户名从 accounts 表取，已删除账户名仍可显示） */
+    @Query("""
+        SELECT t.account_id AS from_account_id,
+               COALESCE(a.name, '未知账户') AS from_account_name,
+               t.target_account_id AS to_account_id,
+               b.name AS to_account_name,
+               SUM(t.amount) AS total,
+               SUM(t.fee) AS fee_total,
+               COUNT(*) AS count
+        FROM transactions t
+        LEFT JOIN accounts a ON t.account_id = a.id
+        LEFT JOIN accounts b ON t.target_account_id = b.id
+        WHERE t.is_deleted = 0 AND t.type = 'TRANSFER'
+          AND t.transaction_date BETWEEN :start AND :end
+        GROUP BY t.account_id, t.target_account_id
+        ORDER BY total DESC
+    """)
+    fun getTransferFlowStats(start: Long, end: Long): Flow<List<TransferFlowStat>>
+
+    /** 转账手续费合计：手续费是真实支出，需计入月支出统计 */
+    @Query("""
+        SELECT COALESCE(SUM(fee), 0) FROM transactions
+        WHERE is_deleted = 0 AND type = 'TRANSFER'
+          AND transaction_date BETWEEN :start AND :end
+    """)
+    fun getTransferFeeTotal(start: Long, end: Long): Flow<Long>
 }

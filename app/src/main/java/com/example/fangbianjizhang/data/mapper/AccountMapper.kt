@@ -15,7 +15,8 @@ fun AccountEntity.toDomain() = Account(
     alreadyPaid = alreadyPaid, monthlyPayment = monthlyPayment,
     billDay = billDay, repaymentDay = repaymentDay,
     icon = icon, sortOrder = sortOrder,
-    includeInTotal = includeInTotal
+    includeInTotal = includeInTotal,
+    createdAt = createdAt
 )
 
 fun Account.toEntity(now: Long = System.currentTimeMillis()) = AccountEntity(
@@ -28,5 +29,6 @@ fun Account.toEntity(now: Long = System.currentTimeMillis()) = AccountEntity(
     billDay = billDay, repaymentDay = repaymentDay,
     icon = icon, sortOrder = sortOrder,
     includeInTotal = includeInTotal,
-    createdAt = now, updatedAt = now
+    createdAt = if (createdAt > 0) createdAt else now,
+    updatedAt = now
 )

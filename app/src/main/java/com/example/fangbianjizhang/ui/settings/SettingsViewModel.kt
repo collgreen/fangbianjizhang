@@ -41,10 +41,12 @@ class SettingsViewModel @Inject constructor(
     fun setMonthStartDay(day: Int) = viewModelScope.launch { prefs.setMonthStartDay(day) }
     fun setAutoCheckUpdate(enabled: Boolean) = viewModelScope.launch { prefs.setAutoCheckUpdate(enabled) }
 
-    fun exportJson(uri: Uri, onDone: () -> Unit) {
+    fun exportJson(uri: Uri, onDone: (String) -> Unit) {
         viewModelScope.launch {
-            backupRepo.exportJson(uri, null)
-            onDone()
+            backupRepo.exportJson(uri, null).fold(
+                onSuccess = { onDone("导出成功") },
+                onFailure = { onDone("导出失败: ${it.message ?: "未知错误"}") }
+            )
         }
     }
 
@@ -77,7 +79,8 @@ class SettingsViewModel @Inject constructor(
     private suspend fun doImport(uri: Uri, overwrite: Boolean, onDone: (String) -> Unit) {
         backupRepo.importJson(uri, null, overwrite).fold(
             onSuccess = { s ->
-                onDone("导入成功: ${s.accountCount}账户, ${s.categoryCount}分类, ${s.transactionCount}笔交易, ${s.budgetCount}预算, ${s.recurringCount}定期扣款")
+                val skipped = if (s.skippedCount > 0) ", 跳过${s.skippedCount}条重复/无效记录" else ""
+                onDone("导入成功: ${s.accountCount}账户, ${s.categoryCount}分类, ${s.transactionCount}笔交易, ${s.budgetCount}预算, ${s.recurringCount}定期扣款$skipped")
             },
             onFailure = { onDone("导入失败: ${it.message}") }
         )

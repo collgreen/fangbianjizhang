@@ -148,6 +148,23 @@ private fun AccountEditDialog(
     var installmentStr by remember { mutableStateOf(account?.installmentAmount?.let { AmountFormatter.toDisplay(it) } ?: "") }
     var repayDayStr by remember { mutableStateOf(account?.repaymentDay?.toString() ?: "") }
 
+    // 所有输入先解析后提交：非法金额/日期直接禁用确定按钮，杜绝崩溃
+    val balanceParsed = AmountFormatter.parse(balanceStr.ifBlank { "0" })
+    val limitParsed = AmountFormatter.parse(limitStr.ifBlank { "0" })
+    val loanParsed = AmountFormatter.parse(loanStr.ifBlank { "0" })
+    val monthlyParsed = AmountFormatter.parse(monthlyStr.ifBlank { "0" })
+    val installmentParsed = AmountFormatter.parse(installmentStr.ifBlank { "0" })
+    val billDayParsed = billDayStr.toIntOrNull()?.takeIf { it in 1..31 }
+    val repayDayParsed = repayDayStr.toIntOrNull()?.takeIf { it in 1..31 }
+    val billDayOk = billDayStr.isBlank() || billDayParsed != null
+    val repayDayOk = repayDayStr.isBlank() || repayDayParsed != null
+    val amountsOk = when (selectedType) {
+        AccountType.FUND, AccountType.INVESTMENT -> balanceParsed != null
+        AccountType.CREDIT -> limitParsed != null && installmentParsed != null
+        AccountType.LOAN -> loanParsed != null && monthlyParsed != null
+    }
+    val inputValid = name.isNotBlank() && amountsOk && billDayOk && repayDayOk
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (account == null) "添加账户" else "编辑账户") },
@@ -174,38 +191,39 @@ private fun AccountEditDialog(
                 }
 
                 if (selectedType == AccountType.FUND || selectedType == AccountType.INVESTMENT) {
-                    OutlinedTextField(value = balanceStr, onValueChange = { balanceStr = it }, label = { Text("余额 (元)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = balanceStr, onValueChange = { balanceStr = it }, label = { Text("余额 (元)") }, isError = balanceParsed == null, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
 
                 if (selectedType == AccountType.CREDIT) {
-                    OutlinedTextField(value = limitStr, onValueChange = { limitStr = it }, label = { Text("额度 (元)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = installmentStr, onValueChange = { installmentStr = it }, label = { Text("分期金额 (元)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = billDayStr, onValueChange = { billDayStr = it }, label = { Text("账单日") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = repayDayStr, onValueChange = { repayDayStr = it }, label = { Text("还款日") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = limitStr, onValueChange = { limitStr = it }, label = { Text("额度 (元)") }, isError = limitParsed == null, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = installmentStr, onValueChange = { installmentStr = it }, label = { Text("分期金额 (元)") }, isError = installmentParsed == null, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = billDayStr, onValueChange = { billDayStr = it }, label = { Text("账单日 (1-31)") }, isError = !billDayOk, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = repayDayStr, onValueChange = { repayDayStr = it }, label = { Text("还款日 (1-31)") }, isError = !repayDayOk, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
 
                 if (selectedType == AccountType.LOAN) {
-                    OutlinedTextField(value = loanStr, onValueChange = { loanStr = it }, label = { Text("贷款总额 (元)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = monthlyStr, onValueChange = { monthlyStr = it }, label = { Text("月供 (元)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = repayDayStr, onValueChange = { repayDayStr = it }, label = { Text("还款日") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = loanStr, onValueChange = { loanStr = it }, label = { Text("贷款总额 (元)") }, isError = loanParsed == null, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = monthlyStr, onValueChange = { monthlyStr = it }, label = { Text("月供 (元)") }, isError = monthlyParsed == null, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = repayDayStr, onValueChange = { repayDayStr = it }, label = { Text("还款日 (1-31)") }, isError = !repayDayOk, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                if (name.isNotBlank()) {
+            TextButton(
+                enabled = inputValid,
+                onClick = {
                     onConfirm(
                         name.trim(), selectedType, selectedSubType,
-                        AmountFormatter.toLong(balanceStr.ifBlank { "0" }),
-                        if (selectedType == AccountType.CREDIT) AmountFormatter.toLong(limitStr.ifBlank { "0" }) else null,
-                        if (selectedType == AccountType.LOAN) AmountFormatter.toLong(loanStr.ifBlank { "0" }) else null,
-                        if (selectedType == AccountType.LOAN) AmountFormatter.toLong(monthlyStr.ifBlank { "0" }) else null,
-                        if (selectedType == AccountType.CREDIT) AmountFormatter.toLong(installmentStr.ifBlank { "0" }).takeIf { it > 0 } else null,
-                        billDayStr.toIntOrNull(),
-                        repayDayStr.toIntOrNull()
+                        balanceParsed ?: 0,
+                        if (selectedType == AccountType.CREDIT) limitParsed else null,
+                        if (selectedType == AccountType.LOAN) loanParsed else null,
+                        if (selectedType == AccountType.LOAN) monthlyParsed else null,
+                        if (selectedType == AccountType.CREDIT) installmentParsed?.takeIf { it > 0 } else null,
+                        billDayParsed,
+                        repayDayParsed
                     )
                 }
-            }) { Text("确定") }
+            ) { Text("确定") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )

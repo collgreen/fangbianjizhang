@@ -32,6 +32,12 @@ fun PieChart(
     if (total <= 0f) return
 
     var rotationAngle by remember { mutableFloatStateOf(0f) }
+    // 标签颜色随主题：深色模式下硬编码深灰会看不清
+    val labelColor = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
+        .let { android.graphics.Color.argb(
+            (it.alpha * 255).toInt(), (it.red * 255).toInt(),
+            (it.green * 255).toInt(), (it.blue * 255).toInt()
+        ) }
 
     Canvas(
         modifier = modifier
@@ -79,7 +85,7 @@ fun PieChart(
             val paint = android.graphics.Paint().apply {
                 textSize = 10.dp.toPx()
                 isAntiAlias = true
-                color = android.graphics.Color.DKGRAY
+                color = labelColor
             }
             val arcRadius = diameter / 2f
             startAngle = -90f + rotationAngle

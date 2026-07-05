@@ -55,4 +55,24 @@ class BudgetRepositoryImpl @Inject constructor(
         dao.getEffectiveByYearMonth(yearMonth).map { list ->
             list.map { Budget(it.id, it.categoryId, it.amount, it.yearMonth) }
         }
+
+    override fun getEffectiveYearlyBudget(year: Int): Flow<Long> =
+        dao.observeAll().map { all ->
+            (1..12).sumOf { month ->
+                effectiveMonthAmount(all, String.format(java.util.Locale.ROOT, "%d-%02d", year, month))
+            }
+        }
+
+    /**
+     * 与 DAO 中 effective 查询同口径：锚定到 ≤ 目标月且存在预算记录的最近月份；
+     * 锚点月有总预算行则取总额，否则取分类预算之和（对应 TOTAL / PER_CATEGORY 两种模式）。
+     */
+    private fun effectiveMonthAmount(all: List<BudgetEntity>, yearMonth: String): Long {
+        val anchor = all.map { it.yearMonth }
+            .filter { it <= yearMonth }
+            .maxOrNull() ?: return 0
+        val rows = all.filter { it.yearMonth == anchor }
+        return rows.firstOrNull { it.categoryId == null }?.amount
+            ?: rows.sumOf { it.amount }
+    }
 }

@@ -5,12 +5,21 @@ object Routes {
     const val ASSET = "asset"
     const val STATISTICS = "statistics"
     const val SETTINGS = "settings"
-    const val RECORD = "record"
+    const val RECORD = "record?presetType={presetType}&presetTargetId={presetTargetId}"
     const val RECORD_EDIT = "record/{transactionId}"
+    const val ACCOUNT_DETAIL = "account_detail/{accountId}"
     const val CATEGORY_MANAGE = "category_manage"
     const val BUDGET_SETTING = "budget_setting"
     const val RECURRING_MANAGE = "recurring_manage"
     const val ACCOUNT_MANAGE = "account_manage"
 
+    fun record() = "record"
+
+    /** 从账户详情页发起还款：预填转账类型和转入账户 */
+    fun recordRepayment(targetAccountId: Long) =
+        "record?presetType=TRANSFER&presetTargetId=$targetAccountId"
+
     fun recordEdit(transactionId: Long) = "record/$transactionId"
+
+    fun accountDetail(accountId: Long) = "account_detail/$accountId"
 }

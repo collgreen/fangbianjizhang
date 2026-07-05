@@ -30,14 +30,13 @@ fun SettingsScreen(
     val importConflict by viewModel.importConflict.collectAsStateWithLifecycle()
     var showThemeDialog by remember { mutableStateOf(false) }
     var showCurrencyDialog by remember { mutableStateOf(false) }
-    var showStartDayDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
-        uri?.let { viewModel.exportJson(it) { Toast.makeText(context, "导出成功", Toast.LENGTH_SHORT).show() } }
+        uri?.let { viewModel.exportJson(it) { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() } }
     }
 
     val importLauncher = rememberLauncherForActivityResult(
@@ -64,7 +63,7 @@ fun SettingsScreen(
             }
         }
         item { SettingsItem("货币符号", state.currencySymbol) { showCurrencyDialog = true } }
-        item { SettingsItem("每月起始日", "${state.monthStartDay}号") { showStartDayDialog = true } }
+        // "每月起始日"设置暂未在统计口径中实现，先移除入口避免"设了不生效"的误导
 
         item { SectionHeader("数据") }
         item { SettingsItem("导出数据") { exportLauncher.launch("fangbianjizhang_backup.json") } }
@@ -101,14 +100,6 @@ fun SettingsScreen(
             current = state.currencySymbol,
             onSelect = { viewModel.setCurrency(it); showCurrencyDialog = false },
             onDismiss = { showCurrencyDialog = false }
-        )
-    }
-
-    if (showStartDayDialog) {
-        StartDayDialog(
-            current = state.monthStartDay,
-            onSelect = { viewModel.setMonthStartDay(it); showStartDayDialog = false },
-            onDismiss = { showStartDayDialog = false }
         )
     }
 
@@ -207,29 +198,6 @@ private fun CurrencyDialog(current: String, onSelect: (String) -> Unit, onDismis
                         RadioButton(selected = symbol == current, onClick = { onSelect(symbol) })
                         Spacer(Modifier.width(8.dp))
                         Text("$symbol $name")
-                    }
-                }
-            }
-        },
-        confirmButton = {}
-    )
-}
-
-@Composable
-private fun StartDayDialog(current: Int, onSelect: (Int) -> Unit, onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("每月起始日") },
-        text = {
-            Column {
-                listOf(1, 5, 10, 15, 20, 25).forEach { day ->
-                    Row(
-                        Modifier.fillMaxWidth().clickable { onSelect(day) }.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RadioButton(selected = day == current, onClick = { onSelect(day) })
-                        Spacer(Modifier.width(8.dp))
-                        Text("${day}号")
                     }
                 }
             }

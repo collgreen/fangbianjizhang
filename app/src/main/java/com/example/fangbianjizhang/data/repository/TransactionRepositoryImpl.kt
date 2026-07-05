@@ -1,6 +1,7 @@
 package com.example.fangbianjizhang.data.repository
 
 import com.example.fangbianjizhang.data.local.db.dao.TransactionDao
+import com.example.fangbianjizhang.data.local.db.dao.TransactionWithCategory
 import com.example.fangbianjizhang.data.mapper.toDomain
 import com.example.fangbianjizhang.data.mapper.toEntity
 import com.example.fangbianjizhang.domain.model.Transaction
@@ -17,26 +18,27 @@ class TransactionRepositoryImpl @Inject constructor(
 ) : TransactionRepository {
 
     override fun getByDateRange(start: Long, end: Long): Flow<List<Transaction>> =
-        dao.getByDateRange(start, end).map { list ->
-            list.map { twc ->
-                Transaction(
-                    id = twc.id,
-                    type = TransactionType.valueOf(twc.type),
-                    amount = twc.amount,
-                    categoryId = twc.category_id,
-                    categoryName = twc.category_name,
-                    accountId = twc.account_id,
-                    targetAccountId = twc.target_account_id,
-                    fee = twc.fee,
-                    counterparty = twc.counterparty,
-                    dueDate = twc.due_date,
-                    note = twc.note,
-                    imageUri = twc.image_uri,
-                    transactionDate = twc.transaction_date,
-                    recurringId = twc.recurring_id
-                )
-            }
-        }
+        dao.getByDateRange(start, end).map { list -> list.map { it.toTransaction() } }
+
+    override fun getByAccount(accountId: Long): Flow<List<Transaction>> =
+        dao.getByAccount(accountId).map { list -> list.map { it.toTransaction() } }
+
+    private fun TransactionWithCategory.toTransaction() = Transaction(
+        id = id,
+        type = TransactionType.valueOf(type),
+        amount = amount,
+        categoryId = category_id,
+        categoryName = category_name,
+        accountId = account_id,
+        targetAccountId = target_account_id,
+        fee = fee,
+        counterparty = counterparty,
+        dueDate = due_date,
+        note = note,
+        imageUri = image_uri,
+        transactionDate = transaction_date,
+        recurringId = recurring_id
+    )
 
     override fun getDailySummary(start: Long, end: Long): Flow<List<DailySummary>> =
         getByDateRange(start, end).map { transactions ->
@@ -54,6 +56,9 @@ class TransactionRepositoryImpl @Inject constructor(
 
     override fun getById(id: Long): Flow<Transaction?> =
         dao.getById(id).map { it?.toDomain() }
+
+    override suspend fun getByIdOnce(id: Long): Transaction? =
+        dao.getByIdOnce(id)?.toDomain()
 
     override suspend fun insert(transaction: Transaction) {
         dao.insert(transaction.toEntity())

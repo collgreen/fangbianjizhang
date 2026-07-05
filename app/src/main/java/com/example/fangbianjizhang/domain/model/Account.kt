@@ -16,5 +16,7 @@ data class Account(
     val repaymentDay: Int? = null,
     val icon: String,
     val sortOrder: Int = 0,
-    val includeInTotal: Boolean = true
+    val includeInTotal: Boolean = true,
+    /** 0 表示尚未持久化；映射层负责保留原值 */
+    val createdAt: Long = 0
 )

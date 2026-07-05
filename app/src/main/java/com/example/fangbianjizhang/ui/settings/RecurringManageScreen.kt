@@ -26,7 +26,16 @@ fun RecurringManageScreen(
     viewModel: RecurringManageViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val message by viewModel.message.collectAsStateWithLifecycle()
     var showAddDialog by remember { mutableStateOf(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+
+    LaunchedEffect(message) {
+        message?.let {
+            android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show()
+            viewModel.clearMessage()
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -151,6 +160,9 @@ private fun AddRecurringDialog(
                 OutlinedTextField(
                     value = amount, onValueChange = { amount = it },
                     label = { Text("金额 (元)") }, singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text("频率", style = MaterialTheme.typography.bodySmall)
@@ -174,7 +186,11 @@ private fun AddRecurringDialog(
                             }
                         )
                     },
-                    singleLine = true, modifier = Modifier.fillMaxWidth()
+                    singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                        keyboardType = androidx.compose.ui.text.input.KeyboardType.Number
+                    ),
+                    modifier = Modifier.fillMaxWidth()
                 )
                 if (accounts.isNotEmpty()) {
                     AccountPicker("来源账户", accounts, srcIndex) { srcIndex = it }

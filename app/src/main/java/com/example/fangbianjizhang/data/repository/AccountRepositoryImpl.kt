@@ -25,6 +25,9 @@ class AccountRepositoryImpl @Inject constructor(
     override fun getById(id: Long): Flow<Account?> =
         dao.getById(id).map { it?.toDomain() }
 
+    override suspend fun getByIdOnce(id: Long): Account? =
+        dao.getByIdOnce(id)?.toDomain()
+
     override suspend fun insert(account: Account): Long =
         dao.insert(account.toEntity())
 
@@ -45,6 +48,15 @@ class AccountRepositoryImpl @Inject constructor(
 
     override suspend fun updateAlreadyPaid(id: Long, delta: Long) =
         dao.updateAlreadyPaid(id, delta, System.currentTimeMillis())
+
+    override suspend fun setBalanceValue(id: Long, value: Long) =
+        dao.setBalance(id, value, System.currentTimeMillis())
+
+    override suspend fun setUsedAmountValue(id: Long, value: Long) =
+        dao.setUsedAmount(id, value, System.currentTimeMillis())
+
+    override suspend fun setAlreadyPaidValue(id: Long, value: Long) =
+        dao.setAlreadyPaid(id, value, System.currentTimeMillis())
 
     override fun getNetAsset(): Flow<NetAsset> =
         combine(

@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -22,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.fangbianjizhang.data.local.db.dao.CategoryTotal
+import com.example.fangbianjizhang.data.local.db.dao.TransferFlowStat
 import com.example.fangbianjizhang.domain.model.BudgetMode
 import com.example.fangbianjizhang.ui.theme.ExpenseRed
 import com.example.fangbianjizhang.ui.theme.IncomeGreen
@@ -47,18 +49,98 @@ fun StatisticsScreen(viewModel: StatisticsViewModel = hiltViewModel()) {
     ) {
         item { MonthSelector(state, viewModel) }
         item { SummaryRow(state) }
-        item { TypeToggle(state.showExpense, viewModel::toggleType) }
-        if (state.categoryStats.isNotEmpty()) {
-            item {
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    PieChart(
-                        slices = state.categoryStats.map { it.total.toFloat() },
-                        labels = state.categoryStats.map { it.category_name }
-                    )
+        item { TypeToggle(state.statType, viewModel::setStatType) }
+        if (state.statType == StatType.TRANSFER) {
+            if (state.transferStats.isNotEmpty()) {
+                item {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        PieChart(
+                            slices = state.transferStats.map { it.total.toFloat() },
+                            labels = state.transferStats.map { transferFlowLabel(it) }
+                        )
+                    }
                 }
             }
+            item { TransferRanking(state.transferStats) }
+        } else {
+            if (state.categoryStats.isNotEmpty()) {
+                item {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        PieChart(
+                            slices = state.categoryStats.map { it.total.toFloat() },
+                            labels = state.categoryStats.map { it.category_name }
+                        )
+                    }
+                }
+            }
+            item { CategoryRanking(state, expandedIds, viewModel) }
         }
-        item { CategoryRanking(state, expandedIds, viewModel) }
+    }
+}
+
+private fun transferFlowLabel(flow: TransferFlowStat): String =
+    "${flow.from_account_name}→${flow.to_account_name ?: "?"}"
+
+@Composable
+private fun TransferRanking(stats: List<TransferFlowStat>) {
+    val total = stats.sumOf { it.total }
+    val feeTotal = stats.sumOf { it.fee_total }
+    val count = stats.sumOf { it.count }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("转账流向", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    buildString {
+                        append("共${count}笔 ${AmountFormatter.toDisplayWithSymbol(total)}")
+                        if (feeTotal > 0) append("  手续费 ${AmountFormatter.toDisplayWithSymbol(feeTotal)}")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            if (stats.isEmpty()) {
+                Text("本月暂无转账记录", style = MaterialTheme.typography.bodySmall)
+            }
+            stats.forEachIndexed { i, flow ->
+                val pct = if (total > 0) flow.total * 100f / total else 0f
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "${i + 1}. ${flow.from_account_name} → ${flow.to_account_name ?: "?"}",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            buildString {
+                                append("${flow.count}笔")
+                                if (flow.fee_total > 0) {
+                                    append(" · 手续费 ${AmountFormatter.toDisplayWithSymbol(flow.fee_total)}")
+                                }
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        "${AmountFormatter.toDisplayWithSymbol(flow.total)}  ${String.format("%.0f%%", pct)}",
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { (pct / 100f).coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
+                )
+            }
+        }
     }
 }
 
@@ -97,11 +179,16 @@ private fun SummaryRow(state: StatisticsUiState) {
 }
 
 @Composable
-private fun TypeToggle(showExpense: Boolean, onToggle: () -> Unit) {
+private fun TypeToggle(current: StatType, onSelect: (StatType) -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-        FilterChip(selected = showExpense, onClick = onToggle, label = { Text("支出") })
-        Spacer(Modifier.width(8.dp))
-        FilterChip(selected = !showExpense, onClick = onToggle, label = { Text("收入") })
+        StatType.entries.forEachIndexed { i, type ->
+            if (i > 0) Spacer(Modifier.width(8.dp))
+            FilterChip(
+                selected = current == type,
+                onClick = { onSelect(type) },
+                label = { Text(type.label) }
+            )
+        }
     }
 }
 
@@ -112,7 +199,8 @@ private fun CategoryRanking(
     viewModel: StatisticsViewModel
 ) {
     val total = state.categoryStats.sumOf { it.total }
-    val hasBudget = state.showExpense && state.budgetMode != BudgetMode.NONE && state.totalBudget > 0
+    val isExpense = state.statType == StatType.EXPENSE
+    val hasBudget = isExpense && state.budgetMode != BudgetMode.NONE && state.totalBudget > 0
     Card(Modifier.fillMaxWidth()) {
         Column(
             Modifier.padding(14.dp).animateContentSize(spring(stiffness = Spring.StiffnessLow))
@@ -131,7 +219,7 @@ private fun CategoryRanking(
             state.categoryStats.forEachIndexed { i, cat ->
                 val pct = if (total > 0) cat.total * 100f / total else 0f
                 val isExpanded = expandedIds.contains(cat.category_id)
-                val catBudget = if (state.showExpense && state.budgetMode == BudgetMode.PER_CATEGORY)
+                val catBudget = if (isExpense && state.budgetMode == BudgetMode.PER_CATEGORY)
                     state.categoryBudgets[cat.category_id] else null
                 Row(
                     Modifier
@@ -242,8 +330,13 @@ private fun CategoryBudgetRow(spent: Long, budget: Long) {
 
 @Composable
 private fun SubCategoryList(parentId: Long, parentTotal: Long, viewModel: StatisticsViewModel) {
-    val subCategories by viewModel.getSubCategoryStats(parentId)
-        .collectAsStateWithLifecycle(initialValue = emptyList())
+    val ui by viewModel.uiState.collectAsStateWithLifecycle()
+    // remember 固定 Flow 实例：否则每次重组都新建 Flow、重启 Room 订阅；
+    // 以年/月/收支类型为 key，切换时正确重建
+    val statsFlow = remember(parentId, ui.year, ui.month, ui.statType) {
+        viewModel.getSubCategoryStats(parentId)
+    }
+    val subCategories by statsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
     if (subCategories.isEmpty()) {
         Text(

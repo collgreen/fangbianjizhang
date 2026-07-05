@@ -19,3 +19,9 @@ local.properties
 .trellis/
 AGENTS.md
 release.keystore
+
+# 个人财务数据文件，严禁入库
+export_*.csv
+import_data.json
+fangbianjizhang_*.json
+*_backup.json

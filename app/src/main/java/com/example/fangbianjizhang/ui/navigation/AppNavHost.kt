@@ -19,6 +19,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.fangbianjizhang.ui.asset.AccountDetailScreen
 import com.example.fangbianjizhang.ui.asset.AssetScreen
 import com.example.fangbianjizhang.ui.home.HomeScreen
 import com.example.fangbianjizhang.ui.record.RecordScreen
@@ -54,7 +55,7 @@ fun AppNavHost() {
         floatingActionButton = {
             if (showBottomBar) {
                 FloatingActionButton(
-                    onClick = { navController.navigate(Routes.RECORD) },
+                    onClick = { navController.navigate(Routes.record()) },
                     shape = CircleShape,
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary
@@ -83,14 +84,47 @@ fun AppNavHost() {
                     }
                 )
             }
-            composable(Routes.ASSET) { AssetScreen() }
+            composable(Routes.ASSET) {
+                AssetScreen(
+                    onOpenAccount = { accountId ->
+                        navController.navigate(Routes.accountDetail(accountId))
+                    }
+                )
+            }
             composable(Routes.STATISTICS) { StatisticsScreen() }
             composable(Routes.SETTINGS) { SettingsScreen(navController) }
-            composable(Routes.RECORD) { RecordScreen(onBack = { navController.popBackStack() }) }
+            composable(
+                Routes.RECORD,
+                arguments = listOf(
+                    navArgument("presetType") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    },
+                    navArgument("presetTargetId") {
+                        type = NavType.LongType
+                        defaultValue = -1L
+                    }
+                )
+            ) { RecordScreen(onBack = { navController.popBackStack() }) }
             composable(
                 Routes.RECORD_EDIT,
                 arguments = listOf(navArgument("transactionId") { type = NavType.LongType })
             ) { RecordScreen(onBack = { navController.popBackStack() }) }
+            composable(
+                Routes.ACCOUNT_DETAIL,
+                arguments = listOf(navArgument("accountId") { type = NavType.LongType })
+            ) {
+                AccountDetailScreen(
+                    onBack = { navController.popBackStack() },
+                    onEditTransaction = { txId ->
+                        navController.navigate(Routes.recordEdit(txId))
+                    },
+                    onRecordRepayment = { accountId ->
+                        navController.navigate(Routes.recordRepayment(accountId))
+                    }
+                )
+            }
             composable(Routes.CATEGORY_MANAGE) { CategoryManageScreen(onBack = { navController.popBackStack() }) }
             composable(Routes.BUDGET_SETTING) { BudgetSettingScreen(onBack = { navController.popBackStack() }) }
             composable(Routes.RECURRING_MANAGE) { RecurringManageScreen(onBack = { navController.popBackStack() }) }

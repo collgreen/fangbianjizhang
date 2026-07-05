@@ -4,6 +4,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.fangbianjizhang.domain.model.Account
+import com.example.fangbianjizhang.domain.model.AccountType
 import com.example.fangbianjizhang.domain.model.Category
 import com.example.fangbianjizhang.domain.model.CategoryType
 import com.example.fangbianjizhang.domain.model.Transaction
@@ -11,6 +12,7 @@ import com.example.fangbianjizhang.domain.model.TransactionType
 import com.example.fangbianjizhang.domain.repository.AccountRepository
 import com.example.fangbianjizhang.domain.repository.CategoryRepository
 import com.example.fangbianjizhang.domain.repository.TransactionRepository
+import com.example.fangbianjizhang.domain.usecase.transaction.DeleteTransactionUseCase
 import com.example.fangbianjizhang.domain.usecase.transaction.InsertTransactionUseCase
 import com.example.fangbianjizhang.domain.usecase.transaction.UpdateTransactionUseCase
 import com.example.fangbianjizhang.util.AmountFormatter
@@ -35,13 +37,17 @@ data class RecordUiState(
     val accounts: List<Account> = emptyList(),
     val isSaving: Boolean = false,
     val saved: Boolean = false,
-    val isEditMode: Boolean = false
+    val isEditMode: Boolean = false,
+    val isDeleting: Boolean = false,
+    val deleted: Boolean = false,
+    val errorMessage: String? = null
 )
 
 @HiltViewModel
 class RecordViewModel @Inject constructor(
     private val insertTransaction: InsertTransactionUseCase,
     private val updateTransaction: UpdateTransactionUseCase,
+    private val deleteTransaction: DeleteTransactionUseCase,
     private val categoryRepo: CategoryRepository,
     private val accountRepo: AccountRepository,
     private val transactionRepo: TransactionRepository,
@@ -55,12 +61,26 @@ class RecordViewModel @Inject constructor(
 
     private val editTransactionId: Long? = savedStateHandle.get<Long>("transactionId")
 
+    // 从资产页“记一笔还款”进入时的预填参数
+    private val presetType: String? = savedStateHandle.get<String>("presetType")
+    private val presetTargetId: Long = savedStateHandle.get<Long>("presetTargetId") ?: -1L
+
     init {
         loadAccounts()
         if (editTransactionId != null && editTransactionId > 0) {
             loadTransaction(editTransactionId)
         } else {
+            applyPreset()
             loadCategories()
+        }
+    }
+
+    private fun applyPreset() {
+        if (presetType == TransactionType.TRANSFER.name && presetTargetId > 0) {
+            _state.value = _state.value.copy(
+                type = TransactionType.TRANSFER,
+                targetAccountId = presetTargetId
+            )
         }
     }
 
@@ -79,39 +99,26 @@ class RecordViewModel @Inject constructor(
                     counterparty = tx.counterparty ?: ""
                 )
                 loadCategories()
-                // Load sub-categories if category has a parent
+                // 子分类回显：直接查库判断父子关系，不依赖异步收集中的 categories 状态
                 tx.categoryId?.let { catId ->
-                    categoryRepo.getChildren(catId).first().let { children ->
-                        if (children.isNotEmpty()) {
-                            // catId is a parent, load its children
-                            _state.value = _state.value.copy(subCategories = children)
-                        } else {
-                            // catId might be a child, find its parent
-                            val allCats = _state.value.categories
-                            val parentCat = allCats.find { it.id == catId }
-                            if (parentCat == null) {
-                                // catId is a sub-category, find parent
-                                val catType = when (tx.type) {
-                                    TransactionType.EXPENSE -> CategoryType.EXPENSE
-                                    TransactionType.INCOME -> CategoryType.INCOME
-                                    else -> null
-                                }
-                                if (catType != null) {
-                                    categoryRepo.getByType(catType).first().let { allByType ->
-                                        val subCat = allByType.find { it.id == catId }
-                                        if (subCat?.parentId != null) {
-                                            _state.value = _state.value.copy(
-                                                categoryId = subCat.parentId,
-                                                subCategoryId = catId
-                                            )
-                                            categoryRepo.getChildren(subCat.parentId).first().let { subs ->
-                                                _state.value = _state.value.copy(subCategories = subs)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                    val catType = when (tx.type) {
+                        TransactionType.EXPENSE -> CategoryType.EXPENSE
+                        TransactionType.INCOME -> CategoryType.INCOME
+                        else -> null
+                    } ?: return@let
+                    val cat = categoryRepo.getByType(catType).first().find { it.id == catId }
+                    if (cat?.parentId != null) {
+                        // catId 是子分类：选中其父分类并加载兄弟子分类
+                        _state.value = _state.value.copy(
+                            categoryId = cat.parentId,
+                            subCategoryId = catId,
+                            subCategories = categoryRepo.getChildren(cat.parentId).first()
+                        )
+                    } else {
+                        // catId 是一级分类：加载其子分类
+                        _state.value = _state.value.copy(
+                            subCategories = categoryRepo.getChildren(catId).first()
+                        )
                     }
                 }
             }
@@ -123,10 +130,20 @@ class RecordViewModel @Inject constructor(
             accountRepo.getAllActive().collect { accounts ->
                 _state.value = _state.value.copy(
                     accounts = accounts,
-                    accountId = _state.value.accountId ?: accounts.firstOrNull()?.id
+                    accountId = _state.value.accountId ?: defaultAccountId(accounts)
                 )
             }
         }
+    }
+
+    private fun defaultAccountId(accounts: List<Account>): Long? {
+        val target = _state.value.targetAccountId
+        if (_state.value.type == TransactionType.TRANSFER && target != null) {
+            // 还款预填：转出账户默认选资金账户，且不能与转入账户相同；
+            // 没有可用资金账户时不默认（信用/贷款账户不适合作还款来源），由用户显式选择
+            return accounts.firstOrNull { it.id != target && it.type == AccountType.FUND }?.id
+        }
+        return accounts.firstOrNull()?.id
     }
 
     private fun loadCategories() {
@@ -299,45 +316,86 @@ class RecordViewModel @Inject constructor(
         _state.value = _state.value.copy(counterparty = name)
     }
 
+    fun clearError() {
+        _state.value = _state.value.copy(errorMessage = null)
+    }
+
     fun save() {
+        // 防重入：双击"完"键不会记两笔
+        if (_state.value.isSaving || _state.value.saved) return
+
         // 保存前先计算表达式
         calculate()
         val s = _state.value
-        if (s.amount.isBlank() || s.accountId == null) return
+
+        val amountFen = AmountFormatter.parse(s.amount)
+        val error = validate(s, amountFen)
+        if (error != null) {
+            _state.value = s.copy(errorMessage = error)
+            return
+        }
 
         _state.value = s.copy(isSaving = true)
         viewModelScope.launch {
-            val amountFen = AmountFormatter.toLong(s.amount)
-            val catId = s.subCategoryId ?: s.categoryId
-            if (s.isEditMode && editTransactionId != null) {
-                updateTransaction(
-                    Transaction(
-                        id = editTransactionId,
-                        type = s.type,
-                        amount = amountFen,
-                        categoryId = catId,
-                        accountId = s.accountId,
-                        targetAccountId = s.targetAccountId,
-                        note = s.note.ifBlank { null },
-                        counterparty = s.counterparty.ifBlank { null },
-                        transactionDate = s.date
-                    )
+            try {
+                val catId = s.subCategoryId ?: s.categoryId
+                val transaction = Transaction(
+                    id = if (s.isEditMode && editTransactionId != null) editTransactionId else 0,
+                    type = s.type,
+                    amount = amountFen!!,
+                    categoryId = catId,
+                    accountId = s.accountId!!,
+                    targetAccountId = if (s.type == TransactionType.TRANSFER) s.targetAccountId else null,
+                    note = s.note.ifBlank { null },
+                    counterparty = s.counterparty.ifBlank { null },
+                    transactionDate = s.date
                 )
-            } else {
-                insertTransaction(
-                    Transaction(
-                        type = s.type,
-                        amount = amountFen,
-                        categoryId = catId,
-                        accountId = s.accountId,
-                        targetAccountId = s.targetAccountId,
-                        note = s.note.ifBlank { null },
-                        counterparty = s.counterparty.ifBlank { null },
-                        transactionDate = s.date
-                    )
+                if (s.isEditMode && editTransactionId != null) {
+                    updateTransaction(transaction)
+                } else {
+                    insertTransaction(transaction)
+                }
+                _state.value = _state.value.copy(isSaving = false, saved = true)
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(
+                    isSaving = false,
+                    errorMessage = "保存失败: ${e.message ?: "未知错误"}"
                 )
             }
-            _state.value = _state.value.copy(isSaving = false, saved = true)
+        }
+    }
+
+    fun delete() {
+        val id = editTransactionId ?: return
+        val s = _state.value
+        if (s.isDeleting || s.deleted) return
+        _state.value = s.copy(isDeleting = true)
+        viewModelScope.launch {
+            try {
+                deleteTransaction(id)
+                _state.value = _state.value.copy(isDeleting = false, deleted = true)
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(
+                    isDeleting = false,
+                    errorMessage = "删除失败: ${e.message ?: "未知错误"}"
+                )
+            }
+        }
+    }
+
+    private fun validate(s: RecordUiState, amountFen: Long?): String? {
+        val sourceAccount = s.accounts.firstOrNull { it.id == s.accountId }
+        return when {
+            s.accountId == null -> "请选择账户"
+            s.amount.isBlank() -> "请输入金额"
+            amountFen == null -> "金额无效，请检查输入"
+            amountFen <= 0L -> "金额需大于 0"
+            s.type == TransactionType.TRANSFER && s.targetAccountId == null -> "请选择转入账户"
+            s.type == TransactionType.TRANSFER && s.targetAccountId == s.accountId ->
+                "转出和转入账户不能相同"
+            s.type == TransactionType.TRANSFER && sourceAccount?.type == AccountType.LOAN ->
+                "贷款账户不能作为转出账户"
+            else -> null
         }
     }
 }

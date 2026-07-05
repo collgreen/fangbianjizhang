@@ -8,12 +8,15 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import android.widget.Toast
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -27,9 +30,18 @@ fun RecordScreen(
     viewModel: RecordViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    LaunchedEffect(state.saved) {
-        if (state.saved) onBack()
+    LaunchedEffect(state.saved, state.deleted) {
+        if (state.saved || state.deleted) onBack()
+    }
+
+    LaunchedEffect(state.errorMessage) {
+        state.errorMessage?.let {
+            Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+            viewModel.clearError()
+        }
     }
 
     Column(Modifier.fillMaxSize().navigationBarsPadding()) {
@@ -42,12 +54,37 @@ fun RecordScreen(
                 }
             },
             actions = {
+                if (state.isEditMode) {
+                    IconButton(
+                        onClick = { showDeleteConfirm = true },
+                        enabled = !state.isDeleting
+                    ) {
+                        Icon(Icons.Default.Delete, "删除", tint = MaterialTheme.colorScheme.error)
+                    }
+                }
                 TextButton(
                     onClick = { viewModel.save() },
                     enabled = !state.isSaving && state.amount.isNotBlank()
                 ) { Text("保存") }
             }
         )
+
+        if (showDeleteConfirm) {
+            AlertDialog(
+                onDismissRequest = { showDeleteConfirm = false },
+                title = { Text("删除记录") },
+                text = { Text("确定删除这笔记录吗？删除后账户余额将自动回退。") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        showDeleteConfirm = false
+                        viewModel.delete()
+                    }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDeleteConfirm = false }) { Text("取消") }
+                }
+            )
+        }
 
         // Scrollable content area
         Column(

@@ -18,6 +18,10 @@ interface AccountDao {
     @Query("SELECT * FROM accounts WHERE id = :id")
     fun getById(id: Long): Flow<AccountEntity?>
 
+    /** 一次性读取（可在事务内安全使用，Flow 查询在事务内可能读不到未提交数据） */
+    @Query("SELECT * FROM accounts WHERE id = :id")
+    suspend fun getByIdOnce(id: Long): AccountEntity?
+
     @Insert
     suspend fun insert(entity: AccountEntity): Long
 
@@ -30,11 +34,22 @@ interface AccountDao {
     @Query("UPDATE accounts SET balance = balance + :delta, updated_at = :now WHERE id = :id")
     suspend fun updateBalance(id: Long, delta: Long, now: Long)
 
-    @Query("UPDATE accounts SET used_amount = used_amount + :delta, updated_at = :now WHERE id = :id")
+    @Query("UPDATE accounts SET used_amount = COALESCE(used_amount, 0) + :delta, updated_at = :now WHERE id = :id")
     suspend fun updateUsedAmount(id: Long, delta: Long, now: Long)
 
-    @Query("UPDATE accounts SET already_paid = already_paid + :delta, updated_at = :now WHERE id = :id")
+    @Query("UPDATE accounts SET already_paid = COALESCE(already_paid, 0) + :delta, updated_at = :now WHERE id = :id")
     suspend fun updateAlreadyPaid(id: Long, delta: Long, now: Long)
+
+    /** 手动校准余额：单语句绝对值写入，避免整行覆盖造成的并发丢失更新 */
+    @Query("UPDATE accounts SET balance = :value, updated_at = :now WHERE id = :id")
+    suspend fun setBalance(id: Long, value: Long, now: Long)
+
+    @Query("UPDATE accounts SET used_amount = :value, updated_at = :now WHERE id = :id")
+    suspend fun setUsedAmount(id: Long, value: Long, now: Long)
+
+    /** 手动校准贷款已还金额：绝对值写入，用于"修改剩余待还" */
+    @Query("UPDATE accounts SET already_paid = :value, updated_at = :now WHERE id = :id")
+    suspend fun setAlreadyPaid(id: Long, value: Long, now: Long)
 
     @Query("UPDATE accounts SET installment_amount = COALESCE(installment_amount, 0) + :delta, updated_at = :now WHERE id = :id")
     suspend fun updateInstallmentAmount(id: Long, delta: Long, now: Long)

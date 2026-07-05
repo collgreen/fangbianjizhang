@@ -18,6 +18,12 @@ object DateUtils {
         return start to end
     }
 
+    fun yearRange(year: Int): Pair<Long, Long> {
+        val start = LocalDate.of(year, 1, 1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = LocalDate.of(year, 12, 31).atTime(LocalTime.MAX).atZone(zone).toInstant().toEpochMilli()
+        return start to end
+    }
+
     fun dayRange(timestamp: Long): Pair<Long, Long> {
         val date = Instant.ofEpochMilli(timestamp).atZone(zone).toLocalDate()
         val start = date.atStartOfDay(zone).toInstant().toEpochMilli()

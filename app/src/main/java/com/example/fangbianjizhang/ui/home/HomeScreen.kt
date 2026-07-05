@@ -62,8 +62,17 @@ fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val message by viewModel.message.collectAsStateWithLifecycle()
     val motto = remember { mottoList.random() }
     var deleteTarget by remember { mutableStateOf<Transaction?>(null) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+
+    LaunchedEffect(message) {
+        message?.let {
+            android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show()
+            viewModel.clearMessage()
+        }
+    }
 
     if (state.isLoading) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -97,6 +106,7 @@ fun HomeScreen(
             item { RepaymentSection(state.repaymentReminders) }
         }
 
+        val accountNames = state.accounts.associate { it.id to it.name }
         state.dailySummaries.forEach { summary ->
             item {
                 Card(
@@ -108,6 +118,7 @@ fun HomeScreen(
                         summary.transactions.forEach { tx ->
                             TransactionItem(
                                 tx = tx,
+                                accountText = accountText(tx, accountNames),
                                 onClick = { onEditTransaction(tx.id) },
                                 onLongClick = { deleteTarget = tx }
                             )
@@ -209,33 +220,46 @@ private fun BudgetCard(budget: BudgetStatus, onSetBudget: () -> Unit = {}) {
         return
     }
 
-    val ratio = if (budget.budget > 0) budget.spent.toFloat() / budget.budget else 0f
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp).animateContentSize(spring(stiffness = Spring.StiffnessLow))) {
+            BudgetProgress(title = "本月预算", budget = budget.budget, spent = budget.spent)
+            if (budget.yearlyBudget > 0) {
+                Spacer(Modifier.height(14.dp))
+                BudgetProgress(title = "年度预算", budget = budget.yearlyBudget, spent = budget.yearlySpent)
+            }
+        }
+    }
+}
+
+@Composable
+private fun BudgetProgress(title: String, budget: Long, spent: Long) {
+    val ratio = if (budget > 0) spent.toFloat() / budget else 0f
     val progressColor = when {
         ratio > 1f -> ExpenseRed
         ratio > 0.8f -> WarningOrange
         else -> MaterialTheme.colorScheme.primary
     }
-
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp).animateContentSize(spring(stiffness = Spring.StiffnessLow))) {
-            Text("本月预算", style = MaterialTheme.typography.labelMedium)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "已用 ${AmountFormatter.toDisplayWithSymbol(budget.spent)} / ${AmountFormatter.toDisplayWithSymbol(budget.budget)}",
-                style = MaterialTheme.typography.titleMedium
-            )
-            Spacer(Modifier.height(10.dp))
-            LinearProgressIndicator(
-                progress = { ratio.coerceIn(0f, 1f) },
-                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
-                color = progressColor,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerLow
-            )
-            Spacer(Modifier.height(6.dp))
-            val remaining = budget.budget - budget.spent
-            Text("剩余 ${AmountFormatter.toDisplayWithSymbol(remaining)}", style = MaterialTheme.typography.bodySmall)
-        }
-    }
+    Text(title, style = MaterialTheme.typography.labelMedium)
+    Spacer(Modifier.height(6.dp))
+    Text(
+        "已用 ${AmountFormatter.toDisplayWithSymbol(spent)} / ${AmountFormatter.toDisplayWithSymbol(budget)}",
+        style = MaterialTheme.typography.titleMedium
+    )
+    Spacer(Modifier.height(10.dp))
+    LinearProgressIndicator(
+        progress = { ratio.coerceIn(0f, 1f) },
+        modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+        color = progressColor,
+        trackColor = MaterialTheme.colorScheme.surfaceContainerLow
+    )
+    Spacer(Modifier.height(6.dp))
+    val remaining = budget - spent
+    Text(
+        if (remaining >= 0) "剩余 ${AmountFormatter.toDisplayWithSymbol(remaining)}"
+        else "超支 ${AmountFormatter.toDisplayWithSymbol(-remaining)}",
+        style = MaterialTheme.typography.bodySmall,
+        color = if (remaining >= 0) MaterialTheme.colorScheme.onSurface else ExpenseRed
+    )
 }
 
 @Composable
@@ -296,13 +320,44 @@ private fun RepaymentSection(reminders: List<RepaymentReminder>) {
     }
 }
 
+/** 列表项的账户展示文案：转账显示“转出 → 转入”，其余显示交易账户名 */
+private fun accountText(tx: Transaction, accountNames: Map<Long, String>): String? {
+    // 账户列表尚未加载时不显示，避免闪现占位文案；已删除账户显示占位
+    if (accountNames.isEmpty()) return null
+    val from = accountNames[tx.accountId] ?: "未知账户"
+    return if (tx.type == TransactionType.TRANSFER) {
+        val to = tx.targetAccountId?.let { accountNames[it] ?: "未知账户" }
+        if (to != null) "$from → $to" else from
+    } else {
+        from
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TransactionItem(tx: Transaction, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun TransactionItem(
+    tx: Transaction,
+    accountText: String?,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit
+) {
     val isExpense = tx.type == TransactionType.EXPENSE
-    val color = if (isExpense) ExpenseRed else IncomeGreen
-    val sign = if (isExpense) "-" else "+"
+    val isTransfer = tx.type == TransactionType.TRANSFER
+    val color = when {
+        isTransfer -> MaterialTheme.colorScheme.onSurface
+        isExpense -> ExpenseRed
+        else -> IncomeGreen
+    }
+    val sign = when {
+        isTransfer -> ""
+        isExpense -> "-"
+        else -> "+"
+    }
     val title = tx.categoryName ?: tx.type.label
+    val subtitle = listOfNotNull(
+        accountText,
+        tx.note?.takeIf { it.isNotBlank() }
+    ).joinToString(" · ")
 
     Row(
         Modifier
@@ -315,8 +370,8 @@ private fun TransactionItem(tx: Transaction, onClick: () -> Unit, onLongClick: (
     ) {
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
-            if (!tx.note.isNullOrBlank()) {
-                Text(tx.note, style = MaterialTheme.typography.bodySmall,
+            if (subtitle.isNotEmpty()) {
+                Text(subtitle, style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

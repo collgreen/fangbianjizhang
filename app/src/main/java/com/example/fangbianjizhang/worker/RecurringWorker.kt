@@ -27,7 +27,9 @@ class RecurringWorker @AssistedInject constructor(
                 val failed = results.count { !it.success }
                 showNotification(success, failed)
             }
-            if (results.any { !it.success }) Result.retry() else Result.success()
+            // 业务失败（如账户被删）重试也不会成功，只通知不重试；
+            // 每期执行已是原子事务，即便重试也不会重复扣款
+            Result.success()
         } catch (e: Exception) {
             Result.retry()
         }

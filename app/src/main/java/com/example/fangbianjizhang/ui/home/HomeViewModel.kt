@@ -5,7 +5,6 @@ import androidx.lifecycle.viewModelScope
 import com.example.fangbianjizhang.domain.model.Account
 import com.example.fangbianjizhang.domain.model.AccountType
 import com.example.fangbianjizhang.domain.model.BudgetMode
-import com.example.fangbianjizhang.domain.model.Transaction
 import com.example.fangbianjizhang.domain.usecase.transaction.DeleteTransactionUseCase
 import com.example.fangbianjizhang.domain.repository.AccountRepository
 import com.example.fangbianjizhang.domain.repository.BudgetRepository
@@ -19,12 +18,16 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.util.Locale
 import javax.inject.Inject
 
 data class BudgetStatus(
     val mode: BudgetMode = BudgetMode.NONE,
     val budget: Long = 0,
-    val spent: Long = 0
+    val spent: Long = 0,
+    /** 年度预算：当年 12 个月生效月预算之和（与月度联动） */
+    val yearlyBudget: Long = 0,
+    val yearlySpent: Long = 0
 )
 
 data class RepaymentReminder(
@@ -58,24 +61,26 @@ class HomeViewModel @Inject constructor(
     private val prefs: PreferencesManager
 ) : ViewModel() {
 
-    private val _year = MutableStateFlow(LocalDate.now().year)
-    private val _month = MutableStateFlow(LocalDate.now().monthValue)
+    // 年+月单一状态原子更新，避免跨年切换时发射 (旧年, 新月) 的瞬时错误组合
+    private val _yearMonth = MutableStateFlow(LocalDate.now().let { it.year to it.monthValue })
 
-    val uiState: StateFlow<HomeUiState> = combine(
-        _year, _month
-    ) { y, m -> y to m }
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    val uiState: StateFlow<HomeUiState> = _yearMonth
         .flatMapLatest { (y, m) ->
             val (start, end) = DateUtils.monthRange(y, m)
-            val ym = String.format("%d-%02d", y, m)
+            val ym = String.format(Locale.ROOT, "%d-%02d", y, m)
             combine(
                 transactionRepo.getDailySummary(start, end),
-                budgetFlow(ym, start, end),
+                budgetFlow(y, ym, start, end),
                 repaymentFlow(),
                 accountRepo.getAllActive(),
                 combine(
                     transactionDao.getTotalByType(start, end, "EXPENSE"),
-                    transactionDao.getTotalByType(start, end, "INCOME")
-                ) { exp, inc -> exp to inc }
+                    transactionDao.getTotalByType(start, end, "INCOME"),
+                    transactionDao.getTransferFeeTotal(start, end)
+                ) { exp, inc, fee -> Triple(exp, inc, fee) }
             ) { summaries, budget, reminders, accounts, totals ->
                 HomeUiState(
                     year = y,
@@ -84,7 +89,8 @@ class HomeViewModel @Inject constructor(
                     dailySummaries = summaries,
                     repaymentReminders = reminders,
                     accounts = accounts,
-                    monthlyExpense = totals.first,
+                    // 转账手续费是真实支出，计入月支出
+                    monthlyExpense = totals.first + totals.third,
                     monthlyIncome = totals.second,
                     isLoading = false
                 )
@@ -93,23 +99,31 @@ class HomeViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeUiState())
 
     fun prevMonth() {
-        if (_month.value == 1) { _year.value--; _month.value = 12 }
-        else _month.value--
+        _yearMonth.value = _yearMonth.value.let { (y, m) ->
+            if (m == 1) y - 1 to 12 else y to m - 1
+        }
     }
 
     fun nextMonth() {
         val now = LocalDate.now()
-        if (_year.value > now.year || (_year.value == now.year && _month.value >= now.monthValue)) return
-        if (_month.value == 12) { _year.value++; _month.value = 1 }
-        else _month.value++
-    }
-
-    fun updateTransaction(tx: Transaction) {
-        viewModelScope.launch { transactionRepo.update(tx) }
+        _yearMonth.value = _yearMonth.value.let { (y, m) ->
+            when {
+                y > now.year || (y == now.year && m >= now.monthValue) -> y to m
+                m == 12 -> y + 1 to 1
+                else -> y to m + 1
+            }
+        }
     }
 
     fun deleteTransaction(id: Long) {
-        viewModelScope.launch { deleteTransactionUseCase(id) }
+        viewModelScope.launch {
+            runCatching { deleteTransactionUseCase(id) }
+                .onFailure { _message.value = "删除失败: ${it.message ?: "未知错误"}" }
+        }
+    }
+
+    fun clearMessage() {
+        _message.value = null
     }
 
     private fun repaymentFlow(): Flow<List<RepaymentReminder>> {
@@ -119,8 +133,13 @@ class HomeViewModel @Inject constructor(
                 (it.type == AccountType.CREDIT || it.type == AccountType.LOAN) && it.repaymentDay != null
             }.map { acc ->
                 val repayDay = acc.repaymentDay!!
-                val nextRepay = today.withDayOfMonth(repayDay).let {
-                    if (it.isBefore(today) || it.isEqual(today)) it.plusMonths(1) else it
+                // 还款日可能超过当月天数（如 31 号遇 2 月），钳制到月末，避免 DateTimeException
+                val thisMonth = today.withDayOfMonth(repayDay.coerceIn(1, today.lengthOfMonth()))
+                val nextRepay = if (!thisMonth.isAfter(today)) {
+                    val nextMonth = today.plusMonths(1)
+                    nextMonth.withDayOfMonth(repayDay.coerceIn(1, nextMonth.lengthOfMonth()))
+                } else {
+                    thisMonth
                 }
                 val daysLeft = java.time.temporal.ChronoUnit.DAYS.between(today, nextRepay).toInt()
                 val amount = if (acc.type == AccountType.CREDIT)
@@ -131,18 +150,30 @@ class HomeViewModel @Inject constructor(
         }
     }
 
-    private fun budgetFlow(ym: String, start: Long, end: Long): Flow<BudgetStatus> {
-        return combine(
+    private fun budgetFlow(year: Int, ym: String, start: Long, end: Long): Flow<BudgetStatus> {
+        val monthlyFlow = combine(
             prefs.budgetMode,
             budgetRepo.getEffectiveTotalBudget(ym),
             budgetRepo.getEffectiveCategoryBudgetSum(ym),
-            transactionDao.getTotalByType(start, end, "EXPENSE")
-        ) { mode, totalBudget, categorySum, spent ->
+            transactionDao.getTotalByType(start, end, "EXPENSE"),
+            transactionDao.getTransferFeeTotal(start, end)
+        ) { mode, totalBudget, categorySum, spent, fee ->
             when (mode) {
                 BudgetMode.NONE -> BudgetStatus()
-                BudgetMode.TOTAL -> BudgetStatus(mode, totalBudget?.amount ?: 0, spent)
-                BudgetMode.PER_CATEGORY -> BudgetStatus(mode, categorySum, spent)
+                BudgetMode.TOTAL -> BudgetStatus(mode, totalBudget?.amount ?: 0, spent + fee)
+                BudgetMode.PER_CATEGORY -> BudgetStatus(mode, categorySum, spent + fee)
             }
+        }
+        // 年度进度与月度联动：年预算 = 12 个月生效月预算之和；年支出同口径含转账手续费
+        val (yearStart, yearEnd) = DateUtils.yearRange(year)
+        val yearlyFlow = combine(
+            budgetRepo.getEffectiveYearlyBudget(year),
+            transactionDao.getTotalByType(yearStart, yearEnd, "EXPENSE"),
+            transactionDao.getTransferFeeTotal(yearStart, yearEnd)
+        ) { budget, spent, fee -> budget to (spent + fee) }
+        return combine(monthlyFlow, yearlyFlow) { monthly, (yearlyBudget, yearlySpent) ->
+            if (monthly.mode == BudgetMode.NONE) monthly
+            else monthly.copy(yearlyBudget = yearlyBudget, yearlySpent = yearlySpent)
         }
     }
 }

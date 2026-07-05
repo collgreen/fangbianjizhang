@@ -7,7 +7,12 @@ import androidx.room.PrimaryKey
 
 @Entity(
     tableName = "budgets",
-    indices = [Index("year_month")]
+    indices = [
+        Index("year_month"),
+        // 注意：SQLite 唯一索引不约束 NULL（总预算行 category_id 为 NULL），
+        // 总预算的唯一性由 BudgetRepositoryImpl 在事务内保证
+        Index(value = ["year_month", "category_id"], unique = true)
+    ]
 )
 data class BudgetEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,

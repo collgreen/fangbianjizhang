@@ -23,7 +23,7 @@ import com.example.fangbianjizhang.data.local.db.entity.TransactionEntity
         BudgetEntity::class,
         RecurringEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -43,97 +43,38 @@ abstract class AppDatabase : RoomDatabase() {
         }
 
         /**
-         * 修复旧版 Bug 导致的账户余额错误。
-         *
-         * 旧代码问题：
-         * 1. INSERT/UPDATE TRANSFER 对目标账户不区分类型，全部用 updateBalance
-         *    - 信用账户：错误地增加 balance，未减少 used_amount
-         *    - 贷款账户：错误地增加 balance，未增加 already_paid
-         * 2. DELETE 不区分账户类型，全部用 updateBalance
-         *    - 信用账户的消费/收入被删除时，未正确回退 used_amount
-         *    - 贷款账户的收入被删除时，未正确回退 already_paid
-         *
-         * 修正策略：针对每种 bug 场景逐一修正 balance/used_amount/already_paid
+         * 原 v3 迁移包含一次性的"余额修复"数据订正，但它无法区分数据是旧 bug 代码
+         * 还是修复后代码写入的，会对后者造成二次损坏，已废弃。
+         * 保留空迁移仅为让已升到 v3 的设备平滑过渡；余额正确性改由 v4 起的
+         * 统一余额服务（BalanceAdjuster + 事务）从源头保证。
          */
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
-                // ========== 修复信用账户 ==========
-                // 1) balance 被错误增加的：还原活跃的转账还款
-                db.execSQL("""
-                    UPDATE accounts SET balance = balance - COALESCE((
-                        SELECT SUM(t.amount) FROM transactions t
-                        WHERE t.target_account_id = accounts.id
-                        AND t.type = 'TRANSFER' AND t.is_deleted = 0
-                    ), 0) WHERE type = 'CREDIT' AND is_deleted = 0
-                """)
-                // 2) balance 被错误修改的：还原已删除消费(+amount)和已删除收入(-amount)
-                db.execSQL("""
-                    UPDATE accounts SET balance = balance
-                    - COALESCE((
-                        SELECT SUM(t.amount) FROM transactions t
-                        WHERE t.account_id = accounts.id
-                        AND t.type = 'EXPENSE' AND t.is_deleted = 1
-                    ), 0)
-                    + COALESCE((
-                        SELECT SUM(t.amount) FROM transactions t
-                        WHERE t.account_id = accounts.id
-                        AND t.type = 'INCOME' AND t.is_deleted = 1
-                    ), 0)
-                    WHERE type = 'CREDIT' AND is_deleted = 0
-                """)
-                // 3) used_amount 未正确修改的：补偿活跃转账还款 + 已删除消费/收入
-                db.execSQL("""
-                    UPDATE accounts SET used_amount = COALESCE(used_amount, 0)
-                    - COALESCE((
-                        SELECT SUM(t.amount) FROM transactions t
-                        WHERE t.target_account_id = accounts.id
-                        AND t.type = 'TRANSFER' AND t.is_deleted = 0
-                    ), 0)
-                    - COALESCE((
-                        SELECT SUM(t.amount) FROM transactions t
-                        WHERE t.account_id = accounts.id
-                        AND t.type = 'EXPENSE' AND t.is_deleted = 1
-                    ), 0)
-                    + COALESCE((
-                        SELECT SUM(t.amount) FROM transactions t
-                        WHERE t.account_id = accounts.id
-                        AND t.type = 'INCOME' AND t.is_deleted = 1
-                    ), 0)
-                    WHERE type = 'CREDIT' AND is_deleted = 0
-                """)
+                // no-op：仅提升版本号
+            }
+        }
 
-                // ========== 修复贷款账户 ==========
-                // 4) balance 被错误增加的：还原活跃的转账还款
-                db.execSQL("""
-                    UPDATE accounts SET balance = balance - COALESCE((
-                        SELECT SUM(t.amount) FROM transactions t
-                        WHERE t.target_account_id = accounts.id
-                        AND t.type = 'TRANSFER' AND t.is_deleted = 0
-                    ), 0) WHERE type = 'LOAN' AND is_deleted = 0
-                """)
-                // 5) balance 被错误修改的：还原已删除收入
-                db.execSQL("""
-                    UPDATE accounts SET balance = balance + COALESCE((
-                        SELECT SUM(t.amount) FROM transactions t
-                        WHERE t.account_id = accounts.id
-                        AND t.type = 'INCOME' AND t.is_deleted = 1
-                    ), 0) WHERE type = 'LOAN' AND is_deleted = 0
-                """)
-                // 6) already_paid 未正确修改的：补偿活跃转账还款 + 已删除收入
-                db.execSQL("""
-                    UPDATE accounts SET already_paid = COALESCE(already_paid, 0)
-                    + COALESCE((
-                        SELECT SUM(t.amount) FROM transactions t
-                        WHERE t.target_account_id = accounts.id
-                        AND t.type = 'TRANSFER' AND t.is_deleted = 0
-                    ), 0)
-                    - COALESCE((
-                        SELECT SUM(t.amount) FROM transactions t
-                        WHERE t.account_id = accounts.id
-                        AND t.type = 'INCOME' AND t.is_deleted = 1
-                    ), 0)
-                    WHERE type = 'LOAN' AND is_deleted = 0
-                """)
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // 信用卡还款拆分记录，用于删除/编辑时精确回退
+                db.execSQL("ALTER TABLE transactions ADD COLUMN used_part INTEGER DEFAULT NULL")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN installment_part INTEGER DEFAULT NULL")
+                // 归一化 NULL 负债字段，防止 "NULL + delta = NULL" 静默丢失记账
+                db.execSQL("UPDATE accounts SET used_amount = COALESCE(used_amount, 0) WHERE type = 'CREDIT'")
+                db.execSQL("UPDATE accounts SET installment_amount = COALESCE(installment_amount, 0) WHERE type = 'CREDIT'")
+                db.execSQL("UPDATE accounts SET already_paid = COALESCE(already_paid, 0) WHERE type = 'LOAN'")
+                // 预算去重（保留最新一条）后建立唯一索引，防止重复行使 SUM 翻倍
+                db.execSQL(
+                    """
+                    DELETE FROM budgets WHERE id NOT IN (
+                        SELECT MAX(id) FROM budgets GROUP BY year_month, COALESCE(category_id, -1)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_budgets_year_month_category_id` " +
+                        "ON `budgets` (`year_month`, `category_id`)"
+                )
             }
         }
     }

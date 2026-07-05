@@ -11,7 +11,9 @@ fun TransactionEntity.toDomain() = Transaction(
     fee = fee, counterparty = counterparty,
     dueDate = dueDate, note = note,
     imageUri = imageUri, transactionDate = transactionDate,
-    recurringId = recurringId
+    recurringId = recurringId,
+    usedPart = usedPart, installmentPart = installmentPart,
+    createdAt = createdAt
 )
 
 fun Transaction.toEntity(now: Long = System.currentTimeMillis()) = TransactionEntity(
@@ -22,5 +24,7 @@ fun Transaction.toEntity(now: Long = System.currentTimeMillis()) = TransactionEn
     dueDate = dueDate, note = note,
     imageUri = imageUri, transactionDate = transactionDate,
     recurringId = recurringId,
-    createdAt = now, updatedAt = now
+    usedPart = usedPart, installmentPart = installmentPart,
+    createdAt = if (createdAt > 0) createdAt else now,
+    updatedAt = now
 )

@@ -143,19 +143,19 @@ private fun CategoryDialogs(
     when (state) {
         CatDialogState.None -> {}
         CatDialogState.AddTop -> {
-            NameInputDialog("添加一级分类", "") { name ->
+            NameInputDialog("添加一级分类", "", onDismiss = onDismiss) { name ->
                 viewModel.addCategory(name)
                 onDismiss()
             }
         }
         is CatDialogState.AddChild -> {
-            NameInputDialog("添加子分类", "") { name ->
+            NameInputDialog("添加子分类", "", onDismiss = onDismiss) { name ->
                 viewModel.addSubCategory(state.parentId, name)
                 onDismiss()
             }
         }
         is CatDialogState.Rename -> {
-            NameInputDialog("重命名", state.category.name) { name ->
+            NameInputDialog("重命名", state.category.name, onDismiss = onDismiss) { name ->
                 viewModel.renameCategory(state.category.id, name)
                 onDismiss()
             }
@@ -178,13 +178,18 @@ private fun CategoryDialogs(
 }
 
 @Composable
-private fun NameInputDialog(title: String, initial: String, onConfirm: (String) -> Unit) {
-    var name by remember { mutableStateOf(initial) }
-    var dismissed by remember { mutableStateOf(false) }
-    if (dismissed) return
+private fun NameInputDialog(
+    title: String,
+    initial: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    // 状态提升：关闭一律走父级的 onDismiss 重置 dialogState；
+    // remember 以 (title, initial) 为 key，切换目标时输入框内容正确重置
+    var name by remember(title, initial) { mutableStateOf(initial) }
 
     AlertDialog(
-        onDismissRequest = { dismissed = true },
+        onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
             OutlinedTextField(
@@ -195,6 +200,6 @@ private fun NameInputDialog(title: String, initial: String, onConfirm: (String) 
         confirmButton = {
             TextButton(onClick = { if (name.isNotBlank()) onConfirm(name.trim()) }) { Text("确定") }
         },
-        dismissButton = { TextButton(onClick = { dismissed = true }) { Text("取消") } }
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )
 }

@@ -12,8 +12,12 @@ data class DailySummary(
 
 interface TransactionRepository {
     fun getByDateRange(start: Long, end: Long): Flow<List<Transaction>>
+    /** 某账户的全部交易（含作为转账转入方的记录） */
+    fun getByAccount(accountId: Long): Flow<List<Transaction>>
     fun getDailySummary(start: Long, end: Long): Flow<List<DailySummary>>
     fun getById(id: Long): Flow<Transaction?>
+    /** 一次性读取（可在事务内安全使用） */
+    suspend fun getByIdOnce(id: Long): Transaction?
     suspend fun insert(transaction: Transaction)
     suspend fun update(transaction: Transaction)
     suspend fun softDelete(id: Long)

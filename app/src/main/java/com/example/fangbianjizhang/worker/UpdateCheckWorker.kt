@@ -10,11 +10,9 @@ import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import com.example.fangbianjizhang.R
+import com.example.fangbianjizhang.util.UpdateSupport
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
-import org.json.JSONArray
-import java.net.HttpURLConnection
-import java.net.URL
 
 @HiltWorker
 class UpdateCheckWorker @AssistedInject constructor(
@@ -24,43 +22,17 @@ class UpdateCheckWorker @AssistedInject constructor(
 
     override suspend fun doWork(): Result {
         return try {
-            val latest = fetchLatestVersion() ?: return Result.success()
+            val latest = UpdateSupport.fetchLatest() ?: return Result.success()
             val current = applicationContext.packageManager
-                .getPackageInfo(applicationContext.packageName, 0).versionName
-            if (latest.name != current) {
-                showUpdateNotification(latest.name, latest.downloadUrl)
+                .getPackageInfo(applicationContext.packageName, 0).versionName ?: return Result.success()
+            // 语义化版本比较：仅远端严格更高才提示
+            if (UpdateSupport.isNewerVersion(latest.version, current)) {
+                showUpdateNotification(latest.version, latest.apkUrl)
             }
             Result.success()
         } catch (_: Exception) {
             Result.retry()
         }
-    }
-
-    private fun fetchLatestVersion(): ReleaseInfo? {
-        val urls = PROXIES.map { it + GITHUB_RELEASES } + RELEASES_URL
-        for (apiUrl in urls) {
-            try {
-                val conn = URL(apiUrl).openConnection() as HttpURLConnection
-                conn.connectTimeout = 8_000
-                conn.readTimeout = 8_000
-                val json = conn.inputStream.bufferedReader().use { it.readText() }
-                conn.disconnect()
-                val arr = JSONArray(json)
-                if (arr.length() == 0) return null
-                val release = arr.getJSONObject(0)
-                val tag = release.getString("tag_name").removePrefix("v")
-                val assets = release.optJSONArray("assets")
-                val apkUrl = if (assets != null && assets.length() > 0) {
-                    val raw = assets.getJSONObject(0).getString("browser_download_url")
-                    val proxy = PROXIES.firstOrNull { apiUrl.startsWith(it) }
-                    if (proxy != null) proxy + raw else raw
-                } else null
-                return ReleaseInfo(tag, apkUrl)
-            } catch (_: Exception) {
-                continue
-            }
-        }
-        return null
     }
 
     private fun showUpdateNotification(version: String, downloadUrl: String?) {
@@ -89,15 +61,9 @@ class UpdateCheckWorker @AssistedInject constructor(
         nm.notify(NOTIFICATION_ID, builder.build())
     }
 
-    private data class ReleaseInfo(val name: String, val downloadUrl: String?)
-
     companion object {
         const val WORK_NAME = "update_check"
         private const val CHANNEL_ID = "update_channel"
         private const val NOTIFICATION_ID = 1002
-        private const val GITHUB_RELEASES =
-            "https://api.github.com/repos/collgreen/fangbianjizhang/releases"
-        private val PROXIES = listOf("https://ghfast.top/", "https://gh-proxy.com/")
-        private const val RELEASES_URL = GITHUB_RELEASES
     }
 }

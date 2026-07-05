@@ -28,6 +28,10 @@ data class TransactionEntity(
     @ColumnInfo(name = "image_uri") val imageUri: String? = null,
     @ColumnInfo(name = "transaction_date") val transactionDate: Long,
     @ColumnInfo(name = "recurring_id") val recurringId: Long? = null,
+    /** 信用卡还款拆分：冲抵次月账单的部分（仅 TRANSFER→CREDIT），用于删除/编辑时精确回退 */
+    @ColumnInfo(name = "used_part") val usedPart: Long? = null,
+    /** 信用卡还款拆分：冲抵分期的部分（仅 TRANSFER→CREDIT） */
+    @ColumnInfo(name = "installment_part") val installmentPart: Long? = null,
     @ColumnInfo(name = "is_deleted") val isDeleted: Boolean = false,
     @ColumnInfo(name = "deleted_at") val deletedAt: Long? = null,
     @ColumnInfo(name = "created_at") val createdAt: Long,

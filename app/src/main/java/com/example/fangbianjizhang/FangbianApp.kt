@@ -8,9 +8,15 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.example.fangbianjizhang.data.local.datastore.PreferencesManager
+import com.example.fangbianjizhang.util.AmountFormatter
 import com.example.fangbianjizhang.worker.RecurringWorker
 import com.example.fangbianjizhang.worker.UpdateCheckWorker
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 
@@ -18,6 +24,9 @@ import javax.inject.Inject
 class FangbianApp : Application(), Configuration.Provider {
 
     @Inject lateinit var workerFactory: HiltWorkerFactory
+    @Inject lateinit var prefs: PreferencesManager
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     override val workManagerConfiguration: Configuration
         get() = Configuration.Builder()
@@ -26,6 +35,10 @@ class FangbianApp : Application(), Configuration.Provider {
 
     override fun onCreate() {
         super.onCreate()
+        // 货币符号设置全局生效
+        appScope.launch {
+            prefs.currencySymbol.collect { AmountFormatter.currencySymbol = it }
+        }
         scheduleWorkers()
     }
 

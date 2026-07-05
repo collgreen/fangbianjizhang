@@ -7,7 +7,9 @@ data class ImportSummary(
     val categoryCount: Int,
     val transactionCount: Int,
     val budgetCount: Int = 0,
-    val recurringCount: Int = 0
+    val recurringCount: Int = 0,
+    /** 因重复或引用缺失被跳过的条目数（重复导入同一文件时不会翻倍数据） */
+    val skippedCount: Int = 0
 )
 
 data class ImportConflict(

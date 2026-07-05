@@ -14,5 +14,10 @@ data class Transaction(
     val note: String? = null,
     val imageUri: String? = null,
     val transactionDate: Long,
-    val recurringId: Long? = null
+    val recurringId: Long? = null,
+    /** 信用卡还款拆分记录（仅 TRANSFER→CREDIT），用于精确回退 */
+    val usedPart: Long? = null,
+    val installmentPart: Long? = null,
+    /** 0 表示尚未持久化；映射层负责保留原值 */
+    val createdAt: Long = 0
 )
