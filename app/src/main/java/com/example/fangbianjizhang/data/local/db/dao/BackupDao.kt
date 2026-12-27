@@ -5,7 +5,7 @@ import androidx.room.Insert
 import androidx.room.Query
 import com.example.fangbianjizhang.data.local.db.entity.*
 
-/** 仅供整本快照使用。调用方在同一个 Room 事务内读取或替换这五张表。 */
+/** 仅供整本快照使用。调用方在同一个 Room 事务内读取或替换所有关联表。 */
 @Dao
 interface BackupDao {
     @Query("SELECT * FROM accounts ORDER BY id")
@@ -23,6 +23,16 @@ interface BackupDao {
     @Query("SELECT * FROM recurring_templates ORDER BY id")
     suspend fun templates(): List<RecurringEntity>
 
+    @Query("SELECT * FROM calibrations ORDER BY id")
+    suspend fun calibrations(): List<CalibrationEntity>
+
+    @Query("DELETE FROM schedule_cutoffs") suspend fun clearCutoffs()
+    @Query("""INSERT INTO schedule_cutoffs (template_id,protected_through)
+        SELECT id,:now FROM recurring_templates WHERE is_deleted=0""")
+    suspend fun protectRestoredSchedules(now: Long)
+
+    @Query("DELETE FROM calibrations") suspend fun clearCalibrations()
+    @Insert suspend fun insertCalibrations(rows: List<CalibrationEntity>)
     @Query("DELETE FROM transactions") suspend fun clearTransactions()
     @Query("DELETE FROM recurring_templates") suspend fun clearTemplates()
     @Query("DELETE FROM budgets") suspend fun clearBudgets()

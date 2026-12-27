@@ -1,6 +1,10 @@
 package com.example.fangbianjizhang.ui.settings
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalContext
+import com.example.fangbianjizhang.ui.asset.AccountAmounts
+import com.example.fangbianjizhang.ui.asset.parseAccountAmount
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -30,6 +34,14 @@ fun AccountManageScreen(
     viewModel: AccountManageViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val message by viewModel.message.collectAsStateWithLifecycle()
+    LaunchedEffect(message) {
+        message?.let {
+            android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_LONG).show()
+            viewModel.message.value = null
+        }
+    }
     var showAddDialog by remember { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<Account?>(null) }
     var deletingId by remember { mutableStateOf<Long?>(null) }
@@ -73,30 +85,16 @@ fun AccountManageScreen(
         }
     }
 
-    if (showAddDialog) {
+    if (showAddDialog || editingAccount != null) {
+        val original = editingAccount
+        val dismiss = { showAddDialog = false; editingAccount = null }
         AccountEditDialog(
-            account = null,
-            onConfirm = { name, type, subType, balance, limit, loan, monthly, installment, billDay, repayDay ->
-                viewModel.addAccount(name, type, subType, balance, limit, loan, monthly, installment, billDay, repayDay)
-                showAddDialog = false
+            account = original,
+            onConfirm = { next, reason ->
+                viewModel.save(original, next, reason)
+                dismiss()
             },
-            onDismiss = { showAddDialog = false }
-        )
-    }
-
-    editingAccount?.let { acc ->
-        AccountEditDialog(
-            account = acc,
-            onConfirm = { name, type, subType, balance, limit, loan, monthly, installment, billDay, repayDay ->
-                viewModel.updateAccount(acc.copy(
-                    name = name, type = type, subType = subType,
-                    balance = balance, totalLimit = limit, totalLoan = loan,
-                    monthlyPayment = monthly, installmentAmount = installment,
-                    billDay = billDay, repaymentDay = repayDay
-                ))
-                editingAccount = null
-            },
-            onDismiss = { editingAccount = null }
+            onDismiss = dismiss
         )
     }
 
@@ -124,7 +122,12 @@ private fun AccountItem(account: Account, onEdit: () -> Unit, onDelete: () -> Un
                 Text(account.name, style = MaterialTheme.typography.titleSmall)
                 Text(account.subType.displayName(), style = MaterialTheme.typography.bodySmall)
             }
-            Text(AmountFormatter.toDisplayWithSymbol(account.balance))
+            val amount = when (account.type) {
+                AccountType.CREDIT -> (account.usedAmount ?: 0) + (account.installmentAmount ?: 0)
+                AccountType.LOAN -> (account.totalLoan ?: 0) - (account.alreadyPaid ?: 0)
+                else -> account.balance
+            }
+            Text(AmountFormatter.toDisplayWithSymbol(amount))
             IconButton(onClick = onEdit) { Icon(Icons.Default.Edit, "编辑") }
             IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, "删除") }
         }
@@ -134,42 +137,39 @@ private fun AccountItem(account: Account, onEdit: () -> Unit, onDelete: () -> Un
 @Composable
 private fun AccountEditDialog(
     account: Account?,
-    onConfirm: (String, AccountType, AccountSubType, Long, Long?, Long?, Long?, Long?, Int?, Int?) -> Unit,
+    onConfirm: (Account, String) -> Unit,
     onDismiss: () -> Unit
 ) {
     var name by remember { mutableStateOf(account?.name ?: "") }
     var selectedType by remember { mutableStateOf(account?.type ?: AccountType.FUND) }
     var selectedSubType by remember { mutableStateOf(account?.subType ?: AccountSubType.BANK_CARD) }
-    var balanceStr by remember { mutableStateOf(if (account != null) AmountFormatter.toDisplay(account.balance) else "") }
-    var limitStr by remember { mutableStateOf(account?.totalLimit?.let { AmountFormatter.toDisplay(it) } ?: "") }
-    var loanStr by remember { mutableStateOf(account?.totalLoan?.let { AmountFormatter.toDisplay(it) } ?: "") }
-    var monthlyStr by remember { mutableStateOf(account?.monthlyPayment?.let { AmountFormatter.toDisplay(it) } ?: "") }
-    var billDayStr by remember { mutableStateOf(account?.billDay?.toString() ?: "") }
-    var installmentStr by remember { mutableStateOf(account?.installmentAmount?.let { AmountFormatter.toDisplay(it) } ?: "") }
-    var repayDayStr by remember { mutableStateOf(account?.repaymentDay?.toString() ?: "") }
-
-    // 所有输入先解析后提交：非法金额/日期直接禁用确定按钮，杜绝崩溃
-    val balanceParsed = AmountFormatter.parse(balanceStr.ifBlank { "0" })
-    val limitParsed = AmountFormatter.parse(limitStr.ifBlank { "0" })
-    val loanParsed = AmountFormatter.parse(loanStr.ifBlank { "0" })
-    val monthlyParsed = AmountFormatter.parse(monthlyStr.ifBlank { "0" })
-    val installmentParsed = AmountFormatter.parse(installmentStr.ifBlank { "0" })
+    val original = remember(account, selectedType, selectedSubType) {
+        account ?: Account(name = "", type = selectedType, subType = selectedSubType, icon = selectedSubType.defaultIcon())
+    }
+    val amounts = remember(original) { AccountAmounts(original) }
+    var limitStr by remember { mutableStateOf(account?.totalLimit?.let(AmountFormatter::toDisplay).orEmpty()) }
+    var monthlyStr by remember { mutableStateOf(account?.monthlyPayment?.let(AmountFormatter::toDisplay).orEmpty()) }
+    var billDayStr by remember { mutableStateOf(account?.billDay?.toString().orEmpty()) }
+    var repayDayStr by remember { mutableStateOf(account?.repaymentDay?.toString().orEmpty()) }
+    val limitParsed = parseAccountAmount(limitStr)
+    val monthlyParsed = parseAccountAmount(monthlyStr)
+    val limitOk = limitStr.isBlank() || limitParsed != null
+    val monthlyOk = monthlyStr.isBlank() || monthlyParsed != null
     val billDayParsed = billDayStr.toIntOrNull()?.takeIf { it in 1..31 }
     val repayDayParsed = repayDayStr.toIntOrNull()?.takeIf { it in 1..31 }
     val billDayOk = billDayStr.isBlank() || billDayParsed != null
     val repayDayOk = repayDayStr.isBlank() || repayDayParsed != null
-    val amountsOk = when (selectedType) {
-        AccountType.FUND, AccountType.INVESTMENT -> balanceParsed != null
-        AccountType.CREDIT -> limitParsed != null && installmentParsed != null
-        AccountType.LOAN -> loanParsed != null && monthlyParsed != null
+    val inputValid = name.isNotBlank() && amounts.valid && when (selectedType) {
+        AccountType.FUND, AccountType.INVESTMENT -> true
+        AccountType.CREDIT -> limitOk && billDayOk && repayDayOk
+        AccountType.LOAN -> monthlyOk && repayDayOk
     }
-    val inputValid = name.isNotBlank() && amountsOk && billDayOk && repayDayOk
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (account == null) "添加账户" else "编辑账户") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
 
                 if (account == null) {
@@ -190,20 +190,16 @@ private fun AccountEditDialog(
                     }
                 }
 
-                if (selectedType == AccountType.FUND || selectedType == AccountType.INVESTMENT) {
-                    OutlinedTextField(value = balanceStr, onValueChange = { balanceStr = it }, label = { Text("余额 (元)") }, isError = balanceParsed == null, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
-                }
+                amounts.Inputs()
 
                 if (selectedType == AccountType.CREDIT) {
-                    OutlinedTextField(value = limitStr, onValueChange = { limitStr = it }, label = { Text("额度 (元)") }, isError = limitParsed == null, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = installmentStr, onValueChange = { installmentStr = it }, label = { Text("分期金额 (元)") }, isError = installmentParsed == null, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = limitStr, onValueChange = { limitStr = it }, label = { Text("额度 (元)") }, isError = !limitOk, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = billDayStr, onValueChange = { billDayStr = it }, label = { Text("账单日 (1-31)") }, isError = !billDayOk, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = repayDayStr, onValueChange = { repayDayStr = it }, label = { Text("还款日 (1-31)") }, isError = !repayDayOk, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
 
                 if (selectedType == AccountType.LOAN) {
-                    OutlinedTextField(value = loanStr, onValueChange = { loanStr = it }, label = { Text("贷款总额 (元)") }, isError = loanParsed == null, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = monthlyStr, onValueChange = { monthlyStr = it }, label = { Text("月供 (元)") }, isError = monthlyParsed == null, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = monthlyStr, onValueChange = { monthlyStr = it }, label = { Text("月供 (元)") }, isError = !monthlyOk, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = repayDayStr, onValueChange = { repayDayStr = it }, label = { Text("还款日 (1-31)") }, isError = !repayDayOk, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
             }
@@ -212,16 +208,13 @@ private fun AccountEditDialog(
             TextButton(
                 enabled = inputValid,
                 onClick = {
-                    onConfirm(
-                        name.trim(), selectedType, selectedSubType,
-                        balanceParsed ?: 0,
-                        if (selectedType == AccountType.CREDIT) limitParsed else null,
-                        if (selectedType == AccountType.LOAN) loanParsed else null,
-                        if (selectedType == AccountType.LOAN) monthlyParsed else null,
-                        if (selectedType == AccountType.CREDIT) installmentParsed?.takeIf { it > 0 } else null,
-                        billDayParsed,
-                        repayDayParsed
-                    )
+                    val next = amounts.result().copy(name = name.trim())
+                    val edited = when (selectedType) {
+                        AccountType.CREDIT -> next.copy(totalLimit = limitParsed, billDay = billDayParsed, repaymentDay = repayDayParsed)
+                        AccountType.LOAN -> next.copy(monthlyPayment = monthlyParsed, repaymentDay = repayDayParsed)
+                        else -> next
+                    }
+                    onConfirm(edited, amounts.reason)
                 }
             ) { Text("确定") }
         },

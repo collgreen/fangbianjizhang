@@ -13,7 +13,7 @@ val AppTypography = Typography(
     titleSmall = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium),
     bodyLarge = TextStyle(fontSize = 15.sp, lineHeight = 22.sp),
     bodyMedium = TextStyle(fontSize = 14.sp, lineHeight = 20.sp),
-    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 16.sp, color = androidx.compose.ui.graphics.Color(0xFF8A9490)),
+    bodySmall = TextStyle(fontSize = 12.sp, lineHeight = 16.sp),
     labelLarge = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Medium),
     labelMedium = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium),
     labelSmall = TextStyle(fontSize = 10.sp, fontWeight = FontWeight.Medium)

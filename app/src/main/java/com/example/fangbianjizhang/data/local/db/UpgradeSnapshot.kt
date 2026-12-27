@@ -43,8 +43,15 @@ internal object UpgradeSnapshot {
         return path
     }
 
-    private fun directory(context: Context, name: String) = File(context.noBackupFilesDir, "upgrade-v220/$name")
+    private fun directory(context: Context, name: String) = File(context.noBackupFilesDir, "upgrade-v230/$name")
     private fun manifest(dir: File) = JSONObject(File(dir, MANIFEST).readText())
+
+    // v2.2.0 新装也有清单，但当时无旧库可备份、没有跳期标记。不能把正常离线漏记当成旧期。
+    private fun previous(context: Context, name: String): JSONObject? {
+        val dir = File(context.noBackupFilesDir, "upgrade-v220/$name")
+        if (!dir.exists()) return null
+        return manifest(dir).also { it.getLong("cutoff"); it.getJSONObject("files") }
+    }
 
     fun exists(context: Context, name: String) = File(directory(context, name), DB).isFile
     fun capturedAt(context: Context, name: String) = manifest(directory(context, name)).getLong("capturedAt")
@@ -68,7 +75,10 @@ internal object UpgradeSnapshot {
             return
         }
         val guard = context.getSharedPreferences("schedule_baseline_v220", Context.MODE_PRIVATE)
-        val installed = guard.getLong(name, context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime)
+        val previous = previous(context, name)
+        // v2.2.0 已留存原库但排期事务尚未完成：只续用当时截止点，不跳过此后漏记的周期。
+        val installed = guard.getLong(name, previous?.getLong("cutoff")
+            ?: context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime)
         val source = context.getDatabasePath(name)
         val stage = File(dir.parentFile, ".$name.pending")
         // 上次进程退出时若尚未原子发布，Room 一定没有接触原库。
@@ -76,12 +86,12 @@ internal object UpgradeSnapshot {
         try {
             val files = JSONObject()
             val info = JSONObject().put("cutoff", installed).put("files", files)
-            // 新装和已经执行过旧开发版保护的账本仅持久化决定，避免重启后伪造升级前快照。
+            // 独立保存本次升级的 v4 原件，保留 v2.2.0 的旧快照和跳期决定。
             if (!source.exists()) {
-                check(suffixes.drop(1).none { File(source.path + it).exists() } && !guard.contains(name)) {
+                check(suffixes.drop(1).none { File(source.path + it).exists() } && !guard.contains(name) && previous == null) {
                     "账本主文件缺失"
                 }
-            } else if (!guard.contains(name)) {
+            } else {
                 info.put("capturedAt", System.currentTimeMillis())
                 for (suffix in suffixes) {
                     val part = File(source.path + suffix)
@@ -178,7 +188,7 @@ internal object UpgradeSnapshot {
     /** Android 默认损坏处理器会删除文件并重建空库。原库和临时库一律拒绝这种恢复。 */
     fun builder(context: Context, name: String, allowCreate: Boolean) =
         Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5)
             .openHelperFactory(SafeOpenHelperFactory(allowCreate))
 
     private class SafeOpenHelperFactory(private val allowCreate: Boolean) : SupportSQLiteOpenHelper.Factory {

@@ -17,7 +17,9 @@ class UpdateTransactionUseCase @Inject constructor(
             require(old.recurringId == null || newTransaction.transactionDate == old.transactionDate) {
                 "定期流水按扣款日防重，不能修改日期"
             }
+            check(old.loanParentId == null) { "归还明细不能直接修改，请在借贷页核对" }
             val edited = newTransaction.copy(
+                loanParentId = old.loanParentId, calibrationId = old.calibrationId,
                 createdAt = old.createdAt,
                 imageUri = old.imageUri,
                 recurringId = old.recurringId,
@@ -29,9 +31,11 @@ class UpdateTransactionUseCase @Inject constructor(
                 old.targetAccountId == edited.targetAccountId && old.fee == edited.fee) {
                 transactionRepo.update(edited)
             } else {
+                transactionRepo.requireReversible(old)
                 balanceAdjuster.reverse(old)
                 val split = balanceAdjuster.apply(edited)
-                transactionRepo.update(edited.copy(usedPart = split?.usedPart, installmentPart = split?.installmentPart))
+                transactionRepo.update(edited.copy(usedPart = split?.usedPart, installmentPart = split?.installmentPart,
+                    calibrationId = transactionRepo.calibrationId(edited.accountId, edited.targetAccountId)))
             }
         }
     }

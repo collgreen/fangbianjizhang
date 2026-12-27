@@ -1,137 +1,157 @@
 package com.example.fangbianjizhang.util
 
 import android.content.Context
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import org.json.JSONArray
+import org.json.JSONObject
+import org.json.JSONTokener
+import java.io.ByteArrayOutputStream
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.DigestOutputStream
+import java.security.MessageDigest
+import java.util.concurrent.CancellationException
 
-/**
- * 应用自更新的安全支撑，UpdateViewModel 与 UpdateCheckWorker 共用：
- * 1. 更新检查直连 GitHub 优先，第三方代理仅作失败回退
- * 2. 下载链接强制 GitHub 官方域名 + HTTPS 白名单（代理只能作为可信前缀拼接）
- * 3. 版本号语义化比较，防降级与"本地更高误报"
- * 4. 安装前比对 APK 的包名与签名证书，恶意 APK 直接拒装
- */
 object UpdateSupport {
+    private val stable = Regex("""(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}""")
+    private val sha256 = Regex("[a-fA-F0-9]{64}")
+    private val routes = listOf("", UpdateTransport.PROXY)
 
-    const val GITHUB_RELEASES =
-        "https://api.github.com/repos/collgreen/fangbianjizhang/releases"
+    /** 始终保存官方地址；查询成功的线路不决定下载线路。 */
+    data class ReleaseInfo(val version: String, val apkUrl: String, val sha256: String? = null, val size: Long? = null)
 
-    val PROXIES = listOf("https://ghfast.top/", "https://gh-proxy.com/")
+    private fun apkAddress(version: String) = "${UpdateTransport.DOWNLOAD}v$version/app-release.apk"
 
-    private val TRUSTED_DOWNLOAD_HOSTS = setOf(
-        "github.com",
-        "objects.githubusercontent.com",
-        "release-assets.githubusercontent.com"
-    )
+    fun isTrustedDownloadUrl(raw: String): Boolean {
+        val version = raw.removePrefix("${UpdateTransport.DOWNLOAD}v").removeSuffix("/app-release.apk")
+        return stable.matches(version) && raw == apkAddress(version)
+    }
 
-    data class ReleaseInfo(val version: String, val apkUrl: String?)
+    fun isNewerVersion(remote: String, current: String): Boolean {
+        fun parts(value: String) = value.removePrefix("v").takeIf(stable::matches)?.split('.')?.map(String::toInt)
+        val newer = parts(remote) ?: return false
+        val local = parts(current) ?: return false
+        for (index in newer.indices) if (newer[index] != local[index]) return newer[index] > local[index]
+        return false
+    }
 
-    /** 获取最新 Release；直连优先、代理兜底；只接受白名单域名下的 .apk 资产 */
-    fun fetchLatest(): ReleaseInfo? {
-        val urls = listOf(GITHUB_RELEASES) + PROXIES.map { it + GITHUB_RELEASES }
-        for (apiUrl in urls) {
-            try {
-                val conn = URL(apiUrl).openConnection() as HttpURLConnection
-                conn.connectTimeout = 8_000
-                conn.readTimeout = 8_000
-                val json = conn.inputStream.bufferedReader().use { it.readText() }
-                conn.disconnect()
-                val arr = JSONArray(json)
-                if (arr.length() == 0) return null
-                val release = arr.getJSONObject(0)
-                val tag = release.getString("tag_name").removePrefix("v")
-                val assets = release.optJSONArray("assets")
-                var apkUrl: String? = null
-                if (assets != null) {
-                    for (j in 0 until assets.length()) {
-                        val asset = assets.getJSONObject(j)
-                        val name = asset.optString("name", "")
-                        val raw = asset.optString("browser_download_url", "")
-                        if (name.endsWith(".apk") && isTrustedDownloadUrl(raw)) {
-                            val proxy = PROXIES.firstOrNull { apiUrl.startsWith(it) }
-                            apkUrl = if (proxy != null) proxy + raw else raw
-                            break
-                        }
+    fun fetchLatest(): ReleaseInfo? = fetchLatest(UpdateTransport())
+
+    internal fun fetchLatest(transport: UpdateTransport): ReleaseInfo? {
+        for (api in listOf(UpdateTransport.LATEST, UpdateTransport.LIST)) {
+            for (prefix in routes) {
+                try {
+                    val data = ByteArrayOutputStream()
+                    transport.read(prefix + api, data, apk = false)
+                    val reader = JSONTokener(data.toString("UTF-8"))
+                    val payload = reader.nextValue()
+                    check(reader.nextClean() == '\u0000')
+                    if (api == UpdateTransport.LATEST) return parse(payload as JSONObject)
+                    val releases = payload as JSONArray
+                    var best: ReleaseInfo? = null
+                    for (index in 0 until releases.length()) {
+                        val option = try { parse(releases.getJSONObject(index)) } catch (_: Exception) { continue }
+                        if (best == null || isNewerVersion(option.version, best.version)) best = option
                     }
+                    if (best != null) return best
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    // HTTP 错误、空响应和不合格的发布信息均需尝试下一条线路。
                 }
-                return ReleaseInfo(tag, apkUrl)
-            } catch (_: Exception) {
-                continue
             }
         }
         return null
     }
 
-    /** 下载链接必须是 HTTPS 且落在 GitHub 官方域名内，代理返回的任意 URL 不予信任 */
-    fun isTrustedDownloadUrl(raw: String): Boolean = try {
-        val url = URL(raw)
-        url.protocol == "https" && url.host.lowercase() in TRUSTED_DOWNLOAD_HOSTS
-    } catch (_: Exception) {
-        false
-    }
-
-    /** 远端版本严格大于当前版本才算有更新 */
-    fun isNewerVersion(remote: String, current: String): Boolean {
-        val r = parseVersion(remote) ?: return false
-        val c = parseVersion(current) ?: return false
-        for (i in 0 until maxOf(r.size, c.size)) {
-            val rv = r.getOrElse(i) { 0 }
-            val cv = c.getOrElse(i) { 0 }
-            if (rv != cv) return rv > cv
+    private fun parse(release: JSONObject): ReleaseInfo {
+        require(release.get("draft") == false && release.get("prerelease") == false)
+        require(!(release.opt("published_at") as? String).isNullOrBlank())
+        val tag = release.getString("tag_name")
+        val version = tag.removePrefix("v")
+        require(tag == "v$version" && stable.matches(version))
+        val assets = release.getJSONArray("assets")
+        val apk = (0 until assets.length()).map { assets.getJSONObject(it) }.single {
+            it.getString("name") == "app-release.apk"
         }
-        return false
-    }
-
-    private fun parseVersion(v: String): List<Int>? = v.trim()
-        .removePrefix("v")
-        .substringBefore('-')
-        .split(".")
-        .map { it.toIntOrNull() ?: return null }
-        .takeIf { it.isNotEmpty() }
-
-    /** 安装前校验：APK 的包名与签名证书必须与当前安装的应用完全一致 */
-    fun verifyApkMatchesSelf(context: Context, apk: File): Boolean = try {
-        val pm = context.packageManager
-        val archive = archiveSignatures(pm, apk)
-        val self = installedSignatures(pm, context.packageName)
-        archive != null && self != null &&
-            archive.first == context.packageName &&
-            archive.second.isNotEmpty() &&
-            archive.second == self
-    } catch (_: Exception) {
-        false
-    }
-
-    private fun archiveSignatures(pm: PackageManager, apk: File): Pair<String, Set<String>>? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val info = pm.getPackageArchiveInfo(
-                apk.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES
-            ) ?: return null
-            val signers = info.signingInfo?.apkContentsSigners ?: return null
-            info.packageName to signers.map { it.toCharsString() }.toSet()
-        } else {
-            @Suppress("DEPRECATION")
-            val info = pm.getPackageArchiveInfo(
-                apk.absolutePath, PackageManager.GET_SIGNATURES
-            ) ?: return null
-            @Suppress("DEPRECATION")
-            val signers = info.signatures ?: return null
-            info.packageName to signers.map { it.toCharsString() }.toSet()
+        val address = apk.getString("browser_download_url")
+        require(address == apkAddress(version) && apk.getString("state") == "uploaded")
+        val size = apk.get("size")
+        require(size is Long || size is Int)
+        val bytes = (size as Number).toLong()
+        require(bytes in 1..UpdateTransport.MAX_APK)
+        val hash = if (apk.isNull("digest")) null else {
+            val digest = apk.getString("digest")
+            require(digest.startsWith("sha256:"))
+            digest.removePrefix("sha256:").also { require(sha256.matches(it)) }
         }
+        return ReleaseInfo(version, address, hash, bytes)
     }
 
-    private fun installedSignatures(pm: PackageManager, packageName: String): Set<String>? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val info = pm.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-            info.signingInfo?.apkContentsSigners?.map { it.toCharsString() }?.toSet()
-        } else {
-            @Suppress("DEPRECATION")
-            pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
-                .signatures?.map { it.toCharsString() }?.toSet()
+    fun downloadVerified(context: Context, release: ReleaseInfo, onProgress: (Int) -> Unit): File =
+        download(File(context.cacheDir, "apk"), release, UpdateTransport(), onProgress) { file ->
+            verifyArchive(context, file, release.version)
         }
+
+    @Synchronized
+    internal fun download(
+        directory: File, release: ReleaseInfo, transport: UpdateTransport,
+        onProgress: (Int) -> Unit, verify: (File) -> Boolean
+    ): File {
+        require(stable.matches(release.version) && release.apkUrl == apkAddress(release.version))
+        require(release.sha256 == null || sha256.matches(release.sha256))
+        require(release.size == null || release.size in 1..UpdateTransport.MAX_APK)
+        check(directory.isDirectory || directory.mkdirs()) { "无法创建下载目录" }
+        val partial = File(directory, "downloading.apk")
+        val target = File(directory, "update-${release.version}.apk")
+        for (prefix in routes) {
+            try {
+                onProgress(0)
+                val hash = MessageDigest.getInstance("SHA-256")
+                DigestOutputStream(partial.outputStream(), hash).use {
+                    transport.read(prefix + release.apkUrl, it, apk = true, release.size, onProgress)
+                }
+                if (release.sha256 != null) {
+                    val expected = release.sha256.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+                    check(MessageDigest.isEqual(expected, hash.digest()))
+                }
+                check(verify(partial))
+                Files.move(partial.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                onProgress(100)
+                return target
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw e
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 线路失效、内容被替换、包名、签名或版本不符时，下一条线路从头下载。
+            } finally {
+                partial.delete()
+            }
+        }
+        throw IOException("安装包下载或校验失败，请检查网络后重试")
+    }
+
+    @Suppress("DEPRECATION")
+    internal fun verifyArchive(context: Context, apk: File, version: String): Boolean {
+        val manager = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val current = manager.getPackageInfo(context.packageName, flags)
+        val archive = manager.getPackageArchiveInfo(apk.absolutePath, flags) ?: return false
+        fun PackageInfo.signers() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P)
+            signingInfo?.apkContentsSigners?.toSet() else signatures?.toSet()
+        fun PackageInfo.code() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) longVersionCode else versionCode.toLong()
+        val installed = current.signers()
+        return archive.packageName == context.packageName && archive.versionName == version &&
+            isNewerVersion(version, current.versionName ?: return false) && archive.code() > current.code() &&
+            !installed.isNullOrEmpty() && archive.signers() == installed
     }
 }

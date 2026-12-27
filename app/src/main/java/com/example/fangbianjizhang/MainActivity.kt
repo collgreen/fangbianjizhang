@@ -1,6 +1,7 @@
 package com.example.fangbianjizhang
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -11,6 +12,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import com.example.fangbianjizhang.data.local.datastore.PreferencesManager
 import com.example.fangbianjizhang.data.local.db.AppDatabase
@@ -18,6 +21,7 @@ import com.example.fangbianjizhang.domain.model.ThemeMode
 import com.example.fangbianjizhang.ui.LedgerStartup
 import com.example.fangbianjizhang.ui.navigation.AppNavHost
 import com.example.fangbianjizhang.ui.theme.FangbianTheme
+import com.example.fangbianjizhang.worker.UpdateCheckWorker
 import dagger.Lazy
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -32,8 +36,21 @@ class MainActivity : ComponentActivity() {
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* 拒绝则通知静默失效，不阻塞使用 */ }
 
+    private var checkRequested by mutableStateOf(false)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (UpdateCheckWorker.consumeCheck(this, intent)) checkRequested = true
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("checkRequested", checkRequested)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        checkRequested = UpdateCheckWorker.consumeCheck(this, intent) || savedInstanceState?.getBoolean("checkRequested") == true
         enableEdgeToEdge()
         setContent {
             val themeMode by prefs.theme.collectAsState(initial = ThemeMode.SYSTEM)
@@ -44,7 +61,7 @@ class MainActivity : ComponentActivity() {
             }
             FangbianTheme(darkTheme = darkTheme) {
                 LedgerStartup(database, ::requestNotificationPermissionIfNeeded) {
-                    AppNavHost()
+                    AppNavHost(checkRequested = checkRequested, onCheckHandled = { checkRequested = false })
                 }
             }
         }

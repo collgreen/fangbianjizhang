@@ -23,6 +23,7 @@ data class TransactionWithCategory(
     val recurring_id: Long?,
     val category_name: String?,
     val category_icon: String?,
+    val loan_parent_id: Long?,
     val parent_category_name: String?
 )
 
@@ -49,7 +50,7 @@ interface TransactionDao {
     @Query("""
         SELECT t.id, t.type, t.amount, t.category_id, t.account_id,
                t.target_account_id, t.fee, t.counterparty, t.due_date,
-               t.note, t.image_uri, t.transaction_date, t.recurring_id,
+               t.note, t.image_uri, t.transaction_date, t.recurring_id, t.loan_parent_id,
                c.name AS category_name, c.icon AS category_icon,
                pc.name AS parent_category_name
         FROM transactions t
@@ -65,7 +66,7 @@ interface TransactionDao {
     @Query("""
         SELECT t.id, t.type, t.amount, t.category_id, t.account_id,
                t.target_account_id, t.fee, t.counterparty, t.due_date,
-               t.note, t.image_uri, t.transaction_date, t.recurring_id,
+               t.note, t.image_uri, t.transaction_date, t.recurring_id, t.loan_parent_id,
                c.name AS category_name, c.icon AS category_icon,
                pc.name AS parent_category_name
         FROM transactions t
@@ -83,6 +84,17 @@ interface TransactionDao {
     /** 一次性读取（可在事务内安全使用） */
     @Query("SELECT * FROM transactions WHERE id = :id AND is_deleted = 0")
     suspend fun getByIdOnce(id: Long): TransactionEntity?
+
+    @Query("""SELECT COALESCE(MAX(id),0) FROM calibrations
+        WHERE account_id = :source OR account_id = :target""")
+    suspend fun calibrationId(source: Long, target: Long?): Long
+
+    @Query("SELECT COALESCE(SUM(amount),0) FROM transactions WHERE is_deleted=0 AND loan_parent_id=:id")
+    suspend fun paid(id: Long): Long
+
+    @Query("""SELECT * FROM transactions WHERE is_deleted=0 AND type IN ('LOAN_BORROW','LOAN_LEND')
+        ORDER BY transaction_date DESC, id DESC""")
+    fun loans(): Flow<List<TransactionEntity>>
 
     @Insert
     suspend fun insert(entity: TransactionEntity): Long

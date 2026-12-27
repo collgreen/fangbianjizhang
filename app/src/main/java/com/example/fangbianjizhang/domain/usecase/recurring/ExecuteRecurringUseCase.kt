@@ -53,6 +53,14 @@ class ExecuteRecurringUseCase @Inject constructor(
             t != original.copy(nextDueDate = expected, lastExecutedAt = t.lastExecutedAt)) return@runner null
         requireNotNull(accountRepo.getActiveByIdOnce(t.sourceAccountId)) { "来源账户已失效" }
         requireNotNull(accountRepo.getActiveByIdOnce(t.targetAccountId)) { "目标账户已失效" }
+        // 与校准、恢复共用写事务。保护点之前的周期不认领为已执行，也不写余额和补偿流水。
+        val cutoff = recurringRepo.protectedThrough(t.id)
+        if (cutoff != null && expected <= cutoff) {
+            val next = RecurringSchedule.firstAfter(t.frequency, t.dayOfMonth, t.dayOfWeek,
+                t.intervalDays, expected, cutoff)
+            if (!recurringRepo.skip(t.id, expected, next)) return@runner null
+            return@runner Occurrence(next, false)
+        }
         val next = RecurringSchedule.next(t, expected)
         // 认领、记账、更新余额共享同一 Room 事务；任何一步失败均回滚进度。
         if (!recurringRepo.advance(t.id, expected, next)) return@runner null

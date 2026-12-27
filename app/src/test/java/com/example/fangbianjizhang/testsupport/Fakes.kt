@@ -2,6 +2,8 @@ package com.example.fangbianjizhang.testsupport
 
 import com.example.fangbianjizhang.domain.model.Account
 import com.example.fangbianjizhang.domain.model.AccountType
+import com.example.fangbianjizhang.domain.model.Calibration
+import com.example.fangbianjizhang.domain.model.changesTo
 import com.example.fangbianjizhang.domain.model.Transaction
 import com.example.fangbianjizhang.domain.repository.AccountRepository
 import com.example.fangbianjizhang.domain.repository.NetAsset
@@ -51,16 +53,12 @@ class FakeAccountRepository(vararg accounts: Account) : AccountRepository {
         store[id]?.let { store[id] = it.copy(alreadyPaid = (it.alreadyPaid ?: 0) + delta) }
     }
 
-    override suspend fun setBalanceValue(id: Long, value: Long) {
-        store[id]?.let { store[id] = it.copy(balance = value) }
-    }
-
-    override suspend fun setUsedAmountValue(id: Long, value: Long) {
-        store[id]?.let { store[id] = it.copy(usedAmount = value) }
-    }
-
-    override suspend fun setAlreadyPaidValue(id: Long, value: Long) {
-        store[id]?.let { store[id] = it.copy(alreadyPaid = value) }
+    private val history = mutableMapOf<Long, List<Calibration>>()
+    override fun calibrations(id: Long) = flowOf(history[id].orEmpty())
+    override suspend fun update(expected: Account, account: Account, reason: String?) {
+        check(getActiveByIdOnce(expected.id) == expected)
+        history[expected.id] = expected.changesTo(account, reason, System.currentTimeMillis()) + history[expected.id].orEmpty()
+        store[expected.id] = account
     }
 
     override fun getAllActive(): Flow<List<Account>> = flowOf(store.values.filterNot { it.id in deleted })
@@ -71,7 +69,7 @@ class FakeAccountRepository(vararg accounts: Account) : AccountRepository {
         store[account.id] = account
         return account.id
     }
-    override suspend fun update(account: Account) { store[account.id] = account }
+    suspend fun update(account: Account) = update(get(account.id), account)
     override suspend fun softDelete(id: Long) { deleted.add(id) }
     override fun getNetAsset(): Flow<NetAsset> = flowOf(NetAsset(0, 0, 0, 0))
 }
@@ -101,9 +99,13 @@ class FakeTransactionRepository : TransactionRepository {
 
     override suspend fun getByIdOnce(id: Long): Transaction? = get(id)
 
-    override suspend fun insert(transaction: Transaction) {
+    override fun loans() = flowOf(all().filter { it.type.name.startsWith("LOAN_") })
+    override suspend fun paid(id: Long) = all().filter { it.loanParentId == id }.sumOf { it.amount }
+    override suspend fun calibrationId(source: Long, target: Long?) = 0L
+    override suspend fun insert(transaction: Transaction): Long {
         val id = if (transaction.id > 0) transaction.id else nextId++
         store[id] = transaction.copy(id = id, createdAt = 1)
+        return id
     }
 
     override suspend fun update(transaction: Transaction) {

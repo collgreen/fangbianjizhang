@@ -37,6 +37,7 @@ class TransactionRepositoryImpl @Inject constructor(
         note = note,
         imageUri = image_uri,
         transactionDate = transaction_date,
+        loanParentId = loan_parent_id,
         recurringId = recurring_id
     )
 
@@ -60,9 +61,10 @@ class TransactionRepositoryImpl @Inject constructor(
     override suspend fun getByIdOnce(id: Long): Transaction? =
         dao.getByIdOnce(id)?.toDomain()
 
-    override suspend fun insert(transaction: Transaction) {
-        dao.insert(transaction.toEntity())
-    }
+    override fun loans() = dao.loans().map { rows -> rows.map { it.toDomain() } }
+    override suspend fun paid(id: Long) = dao.paid(id)
+    override suspend fun calibrationId(source: Long, target: Long?) = dao.calibrationId(source, target)
+    override suspend fun insert(transaction: Transaction) = dao.insert(transaction.toEntity())
 
     override suspend fun update(transaction: Transaction) {
         dao.update(transaction.toEntity())

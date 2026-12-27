@@ -3,6 +3,7 @@ package com.example.fangbianjizhang.ui.record
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.fangbianjizhang.data.local.datastore.RecordShortcuts
 import com.example.fangbianjizhang.domain.model.Account
 import com.example.fangbianjizhang.domain.model.AccountType
 import com.example.fangbianjizhang.domain.model.Category
@@ -40,6 +41,11 @@ data class RecordUiState(
     val categories: List<Category> = emptyList(),
     val subCategories: List<Category> = emptyList(),
     val accounts: List<Account> = emptyList(),
+    val pinned: Set<Long> = emptySet(),
+    val defaultAccountId: Long? = null,
+    val recentAccountId: Long? = null,
+    val repeatAmount: Long? = null,
+    val createdId: Long? = null,
     val isSaving: Boolean = false,
     val saved: Boolean = false,
     val original: Transaction? = null,
@@ -50,10 +56,14 @@ data class RecordUiState(
     val deleted: Boolean = false,
     val errorMessage: String? = null
 ) {
+    val isRepeat get() = repeatAmount != null
+    val isLinkedRepayment get() = original?.loanParentId != null
     val isEditMode get() = original != null
     val isLoan get() = type == TransactionType.LOAN_BORROW || type == TransactionType.LOAN_LEND
     val isBusy get() = isLoading || loadFailed || isSaving || isDeleting || saved || deleted
     val sources get() = accounts.filter { TransactionRules.canUseSource(type, it.type) }
+        .sortedBy { when (it.id) { defaultAccountId -> 0; recentAccountId -> 1; else -> 2 } }
+    val orderedCategories get() = categories.sortedByDescending { it.id in pinned }
 }
 
 @HiltViewModel
@@ -64,14 +74,17 @@ class RecordViewModel @Inject constructor(
     private val categoryRepo: CategoryRepository,
     private val accountRepo: AccountRepository,
     private val transactionRepo: TransactionRepository,
+    private val shortcuts: RecordShortcuts,
     savedStateHandle: SavedStateHandle
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(RecordUiState())
     val uiState: StateFlow<RecordUiState> = _state.asStateFlow()
-    private var childrenJob: Job? = null
+    private var activeCategories: List<Category> = emptyList()
+    private var sourceChosen = false
     private var categoriesJob: Job? = null
 
+    private val repeatId = savedStateHandle.get<Long>("repeatId") ?: -1L
     private val editTransactionId: Long? = savedStateHandle.get<Long>("transactionId")
 
     // 从资产页“记一笔还款”进入时的预填参数
@@ -79,13 +92,15 @@ class RecordViewModel @Inject constructor(
     private val presetTargetId: Long = savedStateHandle.get<Long>("presetTargetId") ?: -1L
 
     init {
-        loadAccounts()
-        if (editTransactionId != null && editTransactionId > 0) {
-            loadTransaction(editTransactionId)
+        if (repeatId > 0) {
+            loadTransaction(repeatId, repeat = true)
+        } else if (editTransactionId != null && editTransactionId > 0) {
+            loadTransaction(editTransactionId, repeat = false)
         } else {
             applyPreset()
             loadCategories()
         }
+        loadAccounts()
     }
 
     private fun applyPreset() {
@@ -97,31 +112,19 @@ class RecordViewModel @Inject constructor(
         }
     }
 
-    private fun loadTransaction(id: Long) {
+    private fun loadTransaction(id: Long, repeat: Boolean) {
         _state.value = _state.value.copy(isLoading = true)
         viewModelScope.launch {
             try {
                 val tx = checkNotNull(transactionRepo.getByIdOnce(id)) { "这笔流水已删除或不存在" }
                 val categoryType = tx.type.categoryType()
-                val parent = if (tx.categoryId != null && categoryType != null) {
-                    categoryRepo.getByType(categoryType).first().find { it.id == tx.categoryId }?.parentId
-                } else null
-                val categoryId = parent ?: tx.categoryId
-                val children = if (categoryType != null && categoryId != null) {
-                    categoryRepo.getChildren(categoryId).first()
-                } else emptyList()
-                val needsReview = tx.type == TransactionType.TRANSFER && tx.targetAccountId != null &&
+                val categories = categoryType?.let { categoryRepo.getByType(it).first() }.orEmpty()
+                val needsReview = !repeat && tx.type == TransactionType.TRANSFER && tx.targetAccountId != null &&
                     !TransactionRules.hasValidSplit(tx) &&
                     accountRepo.getByIdOnce(tx.targetAccountId)?.type == AccountType.CREDIT
-                _state.value = _state.value.copy(
-                    original = tx, isLoading = false, needsSplitReview = needsReview,
-                    type = tx.type, amount = AmountFormatter.toDisplay(tx.amount),
-                    fee = if (tx.fee == 0L) "" else AmountFormatter.toDisplay(tx.fee),
-                    categoryId = categoryId, subCategoryId = tx.categoryId?.takeIf { parent != null },
-                    subCategories = children, accountId = tx.accountId, targetAccountId = tx.targetAccountId,
-                    note = tx.note.orEmpty(), date = tx.transactionDate,
-                    counterparty = tx.counterparty.orEmpty(), dueDate = tx.dueDate
-                )
+                _state.value = _state.value.openRecord(tx, categories, repeat, System.currentTimeMillis())
+                    .copy(needsSplitReview = needsReview)
+                showCategories(categories)
                 loadCategories()
             } catch (e: CancellationException) {
                 throw e
@@ -135,16 +138,34 @@ class RecordViewModel @Inject constructor(
     private fun loadAccounts() {
         viewModelScope.launch {
             accountRepo.getAllActive().collect { accounts ->
-                val state = _state.value.copy(accounts = accounts)
-                _state.value = state.copy(accountId = state.accountId ?: state.defaultSource())
+                val state = _state.value.copy(accounts = accounts, defaultAccountId = shortcuts.default(accounts),
+                    recentAccountId = shortcuts.recent(accounts))
+                _state.value = if (state.accountId == null && !state.isLoading && !state.isRepeat && !state.isEditMode) {
+                    state.copy(accountId = state.defaultSource())
+                } else state
             }
         }
     }
 
-    private fun RecordUiState.defaultSource(): Long? =
-        if (type == TransactionType.TRANSFER && targetAccountId != null) {
-            sources.firstOrNull { it.id != targetAccountId && it.type == AccountType.FUND }?.id
-        } else sources.firstOrNull()?.id
+    fun toggleDefault() {
+        val state = _state.value
+        val selected = state.sources.firstOrNull { it.id == state.accountId } ?: return
+        val newDefault = selected.takeUnless { it.id == state.defaultAccountId }
+        shortcuts.setDefault(newDefault)
+        _state.value = state.copy(defaultAccountId = newDefault?.id)
+    }
+
+    fun togglePinned(id: Long) {
+        val state = _state.value
+        if (state.categories.none { it.id == id }) return
+        shortcuts.setPinned(id, id !in state.pinned)
+        _state.value = state.copy(pinned = shortcuts.pinned(state.categories))
+    }
+
+    fun usePreviousAmount() {
+        val amount = _state.value.repeatAmount ?: return
+        _state.value = _state.value.copy(amount = AmountFormatter.toDisplay(amount))
+    }
 
     private fun TransactionType.categoryType() = when (this) {
         TransactionType.EXPENSE -> CategoryType.EXPENSE
@@ -156,21 +177,32 @@ class RecordViewModel @Inject constructor(
         categoriesJob?.cancel()
         categoriesJob = viewModelScope.launch {
             val catType = _state.value.type.categoryType() ?: return@launch
-            categoryRepo.getTopLevelByType(catType).collect { cats ->
-                _state.value = _state.value.copy(categories = cats)
-            }
+            categoryRepo.getByType(catType).collect(::showCategories)
         }
+    }
+
+    private fun showCategories(categories: List<Category>) {
+        activeCategories = categories
+        val state = _state.value
+        val top = categories.filter { it.parentId == null }
+        _state.value = state.copy(categories = top, pinned = shortcuts.pinned(top),
+            subCategories = categories.filter { it.parentId != null && it.parentId == state.categoryId })
     }
 
     fun setType(type: TransactionType) {
         val current = _state.value
         if (type == current.type) return
-        childrenJob?.cancel()
+        activeCategories = emptyList()
         val next = current.copy(
             type = type, categoryId = null, categories = emptyList(),
-            subCategoryId = null, subCategories = emptyList()
+            subCategoryId = null, subCategories = emptyList(),
+            counterparty = if (current.isRepeat) "" else current.counterparty
         )
-        val selected = next.sources.firstOrNull { it.id == next.accountId }?.id ?: next.defaultSource()
+        val selected = when {
+            current.isRepeat -> current.accountId // 复制的账户无效时必须本人重选。
+            sourceChosen || current.isEditMode -> next.sources.firstOrNull { it.id == next.accountId }?.id
+            else -> next.defaultSource()
+        }
         _state.value = next.copy(accountId = selected, targetAccountId = next.targetAccountId?.takeUnless { it == selected })
         loadCategories()
     }
@@ -225,13 +257,8 @@ class RecordViewModel @Inject constructor(
     }
 
     fun selectCategory(id: Long) {
-        _state.value = _state.value.copy(categoryId = id, subCategoryId = null)
-        childrenJob?.cancel()
-        childrenJob = viewModelScope.launch {
-            categoryRepo.getChildren(id).collect { children ->
-                _state.value = _state.value.copy(subCategories = children)
-            }
-        }
+        _state.value = _state.value.copy(categoryId = id, subCategoryId = null,
+            subCategories = activeCategories.filter { it.parentId == id })
     }
 
     fun selectSubCategory(id: Long) {
@@ -239,6 +266,7 @@ class RecordViewModel @Inject constructor(
     }
 
     fun selectAccount(id: Long) {
+        sourceChosen = true
         val s = _state.value
         _state.value = s.copy(accountId = id, targetAccountId = s.targetAccountId?.takeUnless { it == id })
     }
@@ -272,13 +300,13 @@ class RecordViewModel @Inject constructor(
     }
 
     fun save() {
-        if (_state.value.isBusy) return
+        if (_state.value.isBusy || _state.value.isLinkedRepayment) return
         calculate()
         val s = _state.value
         val amount = AmountFormatter.parse(s.amount)
         val transfer = s.type == TransactionType.TRANSFER
         val fee = if (transfer && s.fee.isNotBlank()) parseMoneyField(s.fee) else 0L
-        val error = when {
+        val error = s.selectionError() ?: when {
             s.accountId == null -> "请选择账户"
             s.amount.isBlank() -> "请输入金额"
             amount == null -> "金额无效，请检查输入"
@@ -293,18 +321,19 @@ class RecordViewModel @Inject constructor(
             return
         }
         val old = s.original
-        val sameType = old?.type == s.type
-        val transaction = Transaction(
-            id = old?.id ?: 0, type = s.type, amount = checkNotNull(amount), fee = checkNotNull(fee),
-            categoryId = s.subCategoryId ?: s.categoryId,
-            accountId = checkNotNull(s.accountId), targetAccountId = s.targetAccountId.takeIf { transfer },
-            note = s.note.ifBlank { null }, transactionDate = s.date,
-            counterparty = if (s.isLoan) s.counterparty.ifBlank { null } else old?.counterparty.takeIf { sameType },
-            dueDate = if (s.isLoan) s.dueDate else old?.dueDate.takeIf { sameType }
-        )
+        val transaction = s.toTransaction(checkNotNull(amount), checkNotNull(fee))
         write("保存") {
-            if (old != null) updateTransaction(transaction, old) else insertTransaction(transaction)
-            _state.value = _state.value.copy(saved = true)
+            if (old != null) {
+                updateTransaction(transaction, old)
+                _state.value = _state.value.copy(saved = true)
+            } else {
+                val id = insertTransaction(transaction)
+                _state.value = _state.value.copy(saved = true, createdId = id)
+                // 本机快捷选项不是账本事务的一部分，不得把已入账的流水报告为保存失败。
+                s.sources.firstOrNull { it.id == transaction.accountId }?.let { account ->
+                    runCatching { shortcuts.remember(account) }
+                }
+            }
         }
     }
 

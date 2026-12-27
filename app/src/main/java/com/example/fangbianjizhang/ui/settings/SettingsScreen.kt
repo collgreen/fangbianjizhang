@@ -26,10 +26,18 @@ import java.util.Date
 fun SettingsScreen(
     navController: NavController,
     viewModel: SettingsViewModel = hiltViewModel(),
-    updateViewModel: UpdateViewModel = hiltViewModel()
+    updateViewModel: UpdateViewModel = hiltViewModel(),
+    checkRequested: Boolean = false,
+    onCheckHandled: () -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val updateState by updateViewModel.uiState.collectAsStateWithLifecycle()
+    LaunchedEffect(checkRequested) {
+        if (checkRequested) {
+            updateViewModel.checkUpdate()
+            onCheckHandled()
+        }
+    }
     val backup by viewModel.backup.collectAsStateWithLifecycle()
     var showThemeDialog by remember { mutableStateOf(false) }
     var showCurrencyDialog by remember { mutableStateOf(false) }
@@ -132,7 +140,7 @@ fun SettingsScreen(
 }
 
 private fun LedgerCounts.description() =
-    "$accounts 个账户，$categories 个分类，$transactions 笔流水，$budgets 条预算，$templates 个定期模板"
+    "$accounts 个账户，$categories 个分类，$transactions 笔流水，$budgets 条预算，$templates 个定期模板，$calibrations 条校准记录"
 
 @Composable
 private fun BackupDialogs(state: BackupUiState, vm: SettingsViewModel) {
@@ -288,69 +296,56 @@ private fun AboutDialog(version: String, onDismiss: () -> Unit) {
 
 @Composable
 private fun UpdateDialog(state: UpdateUiState, vm: UpdateViewModel) {
-    when {
-        state.checking -> {
-            AlertDialog(
-                onDismissRequest = { vm.dismiss() },
-                title = { Text("检查更新") },
-                text = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
-                        Spacer(Modifier.width(12.dp))
-                        Text("正在检查...")
-                    }
-                },
-                confirmButton = {}
-            )
-        }
-        state.downloading -> {
-            AlertDialog(
-                onDismissRequest = {},
-                title = { Text("下载中") },
-                text = {
-                    Column {
-                        LinearProgressIndicator(
-                            progress = { state.progress / 100f },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(Modifier.height(8.dp))
+    when (state) {
+        UpdateUiState.Idle -> Unit
+        UpdateUiState.Checking -> AlertDialog(
+            onDismissRequest = vm::dismiss,
+            title = { Text("正在检查更新") },
+            text = { LinearProgressIndicator(Modifier.fillMaxWidth()) },
+            confirmButton = { TextButton(onClick = vm::dismiss) { Text("取消") } }
+        )
+        UpdateUiState.Unavailable -> AlertDialog(
+            onDismissRequest = vm::dismiss,
+            title = { Text("暂时无法检查更新") },
+            text = { Text("未能获取有效的版本信息，请检查网络或稍后重试。") },
+            confirmButton = { TextButton(onClick = vm::checkUpdate) { Text("重试") } },
+            dismissButton = { TextButton(onClick = vm::dismiss) { Text("关闭") } }
+        )
+        UpdateUiState.Current -> AlertDialog(
+            onDismissRequest = vm::dismiss,
+            title = { Text("检查更新") },
+            text = { Text("当前已是最新版本") },
+            confirmButton = { TextButton(onClick = vm::dismiss) { Text("确定") } }
+        )
+        is UpdateUiState.Available -> AlertDialog(
+            onDismissRequest = vm::dismiss,
+            title = { Text(if (state.failed) "更新包下载或校验失败" else "发现新版本 v${state.release.version}") },
+            text = {
+                Text(if (state.failed) "未安装更新，请检查网络和剩余空间后重试。"
+                     else "当前版本 v${vm.currentVersion}。下载并校验完成后，由你确认是否安装。")
+            },
+            confirmButton = { TextButton(onClick = vm::download) { Text(if (state.failed) "重新下载" else "下载更新") } },
+            dismissButton = { TextButton(onClick = vm::dismiss) { Text("取消") } }
+        )
+        is UpdateUiState.Downloading -> AlertDialog(
+            onDismissRequest = {},
+            title = { Text("正在下载并校验更新") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (state.progress in 1..99) {
+                        LinearProgressIndicator(progress = { state.progress / 100f }, modifier = Modifier.fillMaxWidth())
                         Text("${state.progress}%")
-                    }
-                },
-                confirmButton = {}
-            )
-        }
-        state.error == "already_latest" -> {
-            AlertDialog(
-                onDismissRequest = { vm.dismiss() },
-                title = { Text("检查更新") },
-                text = { Text("当前已是最新版本") },
-                confirmButton = { TextButton(onClick = { vm.dismiss() }) { Text("确定") } }
-            )
-        }
-        state.error != null -> {
-            AlertDialog(
-                onDismissRequest = { vm.dismiss() },
-                title = { Text("检查失败") },
-                text = { Text(state.error) },
-                confirmButton = { TextButton(onClick = { vm.dismiss() }) { Text("确定") } }
-            )
-        }
-        state.latestVersion != null -> {
-            AlertDialog(
-                onDismissRequest = { vm.dismiss() },
-                title = { Text("发现新版本 v${state.latestVersion}") },
-                text = {
-                    if (state.downloadUrl != null) Text("是否下载并安装更新？")
-                    else Text("请前往 GitHub Releases 下载")
-                },
-                confirmButton = {
-                    if (state.downloadUrl != null) {
-                        TextButton(onClick = { vm.downloadAndInstall() }) { Text("下载更新") }
-                    }
-                },
-                dismissButton = { TextButton(onClick = { vm.dismiss() }) { Text("取消") } }
-            )
-        }
+                    } else LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {}
+        )
+        is UpdateUiState.Verified -> AlertDialog(
+            onDismissRequest = vm::dismiss,
+            title = { Text(if (state.failed) "无法打开系统安装程序" else "更新包已通过校验") },
+            text = { Text(if (state.failed) "请检查系统安装权限后重试。" else "是否安装 v${state.version}？请先保存正在编辑的记录。") },
+            confirmButton = { TextButton(onClick = vm::install) { Text(if (state.failed) "重试" else "安装更新") } },
+            dismissButton = { TextButton(onClick = vm::dismiss) { Text("稍后再说") } }
+        )
     }
 }

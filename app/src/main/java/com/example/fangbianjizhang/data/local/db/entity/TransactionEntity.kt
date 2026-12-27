@@ -11,7 +11,8 @@ import androidx.room.PrimaryKey
         Index("is_deleted", "transaction_date"),
         Index("is_deleted", "type", "transaction_date"),
         Index("account_id"),
-        Index("category_id")
+        Index("category_id"),
+        Index("loan_parent_id")
     ]
 )
 data class TransactionEntity(
@@ -35,5 +36,7 @@ data class TransactionEntity(
     @ColumnInfo(name = "is_deleted") val isDeleted: Boolean = false,
     @ColumnInfo(name = "deleted_at") val deletedAt: Long? = null,
     @ColumnInfo(name = "created_at") val createdAt: Long,
-    @ColumnInfo(name = "updated_at") val updatedAt: Long
+    @ColumnInfo(name = "updated_at") val updatedAt: Long,
+    @ColumnInfo(name = "loan_parent_id") val loanParentId: Long? = null,
+    @ColumnInfo(name = "calibration_id", defaultValue = "0") val calibrationId: Long = 0
 )

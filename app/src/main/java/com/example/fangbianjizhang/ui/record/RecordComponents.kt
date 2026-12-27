@@ -2,7 +2,8 @@ package com.example.fangbianjizhang.ui.record
 
 import android.app.DatePickerDialog
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -61,6 +62,7 @@ fun AmountDisplay(amount: String) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CategoryGrid(state: RecordUiState, vm: RecordViewModel) {
     Column {
@@ -69,7 +71,7 @@ fun CategoryGrid(state: RecordUiState, vm: RecordViewModel) {
             modifier = Modifier.heightIn(max = 160.dp),
             contentPadding = PaddingValues(8.dp)
         ) {
-            items(state.categories) { cat ->
+            items(state.orderedCategories, key = { it.id }) { cat ->
                 val selected = cat.id == state.categoryId
                 Box(
                     Modifier
@@ -79,12 +81,16 @@ fun CategoryGrid(state: RecordUiState, vm: RecordViewModel) {
                             if (selected) MaterialTheme.colorScheme.primaryContainer
                             else MaterialTheme.colorScheme.surfaceContainerLow
                         )
-                        .clickable { vm.selectCategory(cat.id) }
+                        .combinedClickable(
+                            onClick = { vm.selectCategory(cat.id) },
+                            onLongClickLabel = if (cat.id in state.pinned) "取消置顶" else "置顶分类",
+                            onLongClick = { vm.togglePinned(cat.id) }
+                        )
                         .padding(vertical = 10.dp, horizontal = 4.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        cat.name,
+                        if (cat.id in state.pinned) "★${cat.name}" else cat.name,
                         style = MaterialTheme.typography.labelMedium,
                         textAlign = TextAlign.Center,
                         color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
@@ -116,8 +122,16 @@ fun AccountSelector(state: RecordUiState, vm: RecordViewModel) {
     Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
         val sources = state.sources
         val transfer = state.type == TransactionType.TRANSFER
-        Text(if (transfer) "转出账户" else "账户", style = MaterialTheme.typography.labelMedium)
-        if (state.accountId != null && sources.none { it.id == state.accountId }) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(if (transfer) "转出账户" else "账户", style = MaterialTheme.typography.labelMedium)
+            if (sources.any { it.id == state.accountId }) {
+                TextButton(onClick = vm::toggleDefault, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                    Text(if (state.defaultAccountId == state.accountId) "取消默认" else "设为默认账户")
+                }
+            }
+        }
+        if (state.isEditMode && state.accountId != null && sources.none { it.id == state.accountId }) {
             Text("原账户已停用或不支持此类型，仅可保留历史记录", style = MaterialTheme.typography.bodySmall)
         } else if (sources.isEmpty()) {
             Text("暂无支持${state.type.label}的账户", style = MaterialTheme.typography.bodySmall)
@@ -131,14 +145,21 @@ fun AccountSelector(state: RecordUiState, vm: RecordViewModel) {
                 FilterChip(
                     selected = acc.id == state.accountId,
                     onClick = { vm.selectAccount(acc.id) },
-                    label = { Text(acc.name) }
+                    label = {
+                        val suffix = when (acc.id) {
+                            state.defaultAccountId -> " · 默认"
+                            state.recentAccountId -> " · 最近"
+                            else -> ""
+                        }
+                        Text(acc.name + suffix)
+                    }
                 )
             }
         }
         if (transfer) {
             Spacer(Modifier.height(8.dp))
             Text("转入账户", style = MaterialTheme.typography.labelMedium)
-            if (state.targetAccountId != null && state.accounts.none { it.id == state.targetAccountId }) {
+            if (state.isEditMode && state.targetAccountId != null && state.accounts.none { it.id == state.targetAccountId }) {
                 Text("原转入账户已停用，仅可保留历史记录", style = MaterialTheme.typography.bodySmall)
             }
             Row(

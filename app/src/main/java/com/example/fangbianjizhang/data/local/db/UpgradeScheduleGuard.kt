@@ -6,10 +6,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.fangbianjizhang.domain.model.Frequency
 import com.example.fangbianjizhang.domain.usecase.recurring.RecurringSchedule
 
-/** 2.2.0 沿用 Room v4。即使 Worker 先开库，也只跳过安装前的旧期，不写流水。 */
+/** 直升用户沿用首次保护，已通过 2.2.0 的用户继续正常补记。即使 Worker 先开库，也只跳过安装前的旧期，不写流水。 */
 internal class UpgradeScheduleGuard(private val context: Context, private val name: String) : RoomDatabase.Callback() {
     override fun onOpen(db: SupportSQLiteDatabase) {
-        val prefs = context.getSharedPreferences("schedule_baseline_v220", Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences("schedule_baseline_v230", Context.MODE_PRIVATE)
+        // 旧标记只提供历史截止点，不能代替本次检查：旧备份可能重新带回截止点之前的排期。
         if (prefs.contains(name) || !UpgradeSnapshot.exists(context, name)) return
         val installedAt = UpgradeSnapshot.cutoff(context, name)
         val notice = UpgradeNotice(context, name)
@@ -31,7 +32,11 @@ internal class UpgradeScheduleGuard(private val context: Context, private val na
                 db.execSQL("UPDATE recurring_templates SET next_due_date = ? WHERE id = ?", arrayOf(schedule.next, id))
             }
             // 先持久化提示，写失败则回滚。若上次已提交但来不及标记，保留原来的跳期明细。
-            if (changes.isNotEmpty() || notice.pending() == null) notice.save(changes.values.toList())
+            val pending = notice.pending()
+            if (pending == null || changes.isNotEmpty()) {
+                val current = changes.values.toList()
+                notice.save(pending.orEmpty().filterNot { it in current } + current)
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()

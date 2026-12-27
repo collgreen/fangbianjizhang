@@ -21,7 +21,11 @@ internal class RecoveryFiles(private val directory: File) {
         return RecoveryState(hasPrevious = true, preferencesPending = pending(previous).exists())
     }
 
-    fun stage(original: ByteArray, preferences: BackupPreferences?): File {
+    // 记录恢复后的校准历史指纹，不能用撤销恢复覆盖用户后来作出的校准。
+    private fun baseline(file: File) = File(directory, "${file.nameWithoutExtension}.baseline")
+    fun expectedBaseline(file: File): String? = baseline(file).takeIf { it.exists() }?.readText()
+
+    fun stage(original: ByteArray, preferences: BackupPreferences?, expected: String): File {
         check(directory.isDirectory || directory.mkdirs()) { "无法创建本机恢复目录" }
         val nextId = (latest()?.nameWithoutExtension?.toLong() ?: 0L) + 1
         val file = File(directory, "$nextId.json")
@@ -30,12 +34,14 @@ internal class RecoveryFiles(private val directory: File) {
             // 重试只读偏好文件，不再回放账务数据。空对象表示旧备份不含设置。
             val settings = preferences?.let(BackupJson::encodePreferences) ?: JSONObject()
             writeSynced(pending(file), settings.toString().toByteArray())
+            writeSynced(baseline(file), expected.toByteArray())
             writeSynced(temp, original)
             Files.move(temp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE)
             return file
         } catch (e: Exception) {
             temp.delete()
             pending(file).delete()
+            baseline(file).delete()
             throw IllegalStateException("不能保留原账本，请检查存储空间后重试", e)
         }
     }
@@ -60,6 +66,7 @@ internal class RecoveryFiles(private val directory: File) {
 
     fun discard(file: File) {
         clearPending(file)
+        baseline(file).delete()
         file.delete()
     }
 

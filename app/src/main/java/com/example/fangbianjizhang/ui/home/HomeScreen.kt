@@ -5,11 +5,11 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -19,17 +19,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.fangbianjizhang.domain.model.BudgetMode
 import com.example.fangbianjizhang.domain.model.Transaction
 import com.example.fangbianjizhang.domain.model.TransactionType
 import com.example.fangbianjizhang.domain.repository.DailySummary
-import com.example.fangbianjizhang.ui.theme.ExpenseRed
-import com.example.fangbianjizhang.ui.theme.IncomeGreen
-import com.example.fangbianjizhang.ui.theme.WarningOrange
-import com.example.fangbianjizhang.util.AmountFormatter
 import com.example.fangbianjizhang.util.DateUtils
 
 private val mottoList = listOf(
@@ -59,6 +55,8 @@ private val mottoList = listOf(
 fun HomeScreen(
     onEditTransaction: (Long) -> Unit = {},
     onSetBudget: () -> Unit = {},
+    onRepeatTransaction: (Long) -> Unit = {},
+    onLoans: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     CalendarRefresh(viewModel::refreshDate)
@@ -68,6 +66,10 @@ fun HomeScreen(
     var deleteTarget by remember { mutableStateOf<Transaction?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
 
+    val settings = remember(context) { DisplaySettings(context) }
+    val feedState = rememberLazyListState()
+    var searching by rememberSaveable { mutableStateOf(false) }
+    var actionTarget by remember { mutableStateOf<Transaction?>(null) }
     LaunchedEffect(message) {
         message?.let {
             android.widget.Toast.makeText(context, it, android.widget.Toast.LENGTH_SHORT).show()
@@ -82,28 +84,65 @@ fun HomeScreen(
         return
     }
 
-    deleteTarget?.let { tx ->
-        DeleteConfirmDialog(
-            tx = tx,
-            onConfirm = {
-                viewModel.deleteTransaction(tx.id)
-                deleteTarget = null
-            },
-            onDismiss = { deleteTarget = null }
-        )
-    }
+    CompositionLocalProvider(LocalHomeDisplay provides settings.value) {
+        actionTarget?.let { tx ->
+            AlertDialog(
+                onDismissRequest = { actionTarget = null },
+                title = { Text(transactionTitle(tx)) },
+                text = {
+                    Column {
+                        if (tx.loanParentId == null) TextButton(onClick = {
+                            actionTarget = null
+                            onRepeatTransaction(tx.id)
+                        }) { Text("再记一笔") }
+                        TextButton(onClick = { actionTarget = null; deleteTarget = tx }) {
+                            Text("删除记录", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { actionTarget = null }) { Text("取消") } }
+            )
+        }
+        deleteTarget?.let { tx ->
+            DeleteConfirmDialog(
+                tx = tx,
+                onConfirm = {
+                    viewModel.deleteTransaction(tx.id)
+                    deleteTarget = null
+                },
+                onDismiss = { deleteTarget = null }
+            )
+        }
 
+        if (searching) {
+            SearchScreen(settings, { searching = false }, onEditTransaction, { actionTarget = it })
+        } else {
+            HomeFeed(state, viewModel, feedState, settings, motto, { searching = true }, onLoans,
+                onEditTransaction, onSetBudget, { actionTarget = it })
+        }
+    }
+}
+
+@Composable
+private fun HomeFeed(
+    state: HomeUiState, viewModel: HomeViewModel, feedState: LazyListState, settings: DisplaySettings, motto: String,
+    onSearch: () -> Unit, onLoans: () -> Unit, onEditTransaction: (Long) -> Unit,
+    onSetBudget: () -> Unit, onActions: (Transaction) -> Unit
+) {
+    val cards = settings.value.cards
     LazyColumn(
+        state = feedState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 92.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        item { HomeTools(settings, onSearch, onLoans) }
         item { MonthSelector(state, viewModel) }
-        item { MottoCard(motto) }
-        item { MonthlySummaryCard(state) }
-        item { BudgetCard(state.budgetStatus, onSetBudget) }
+        if (HomeCard.Motto in cards) item { MottoCard(motto) }
+        if (HomeCard.Summary in cards) item { MonthlySummaryCard(state) }
+        if (HomeCard.Budget in cards) item { BudgetCard(state.budgetStatus, onSetBudget) }
 
-        if (state.repaymentReminders.isNotEmpty()) {
+        if (HomeCard.Reminders in cards && state.repaymentReminders.isNotEmpty()) {
             item { RepaymentSection(state.repaymentReminders) }
         }
 
@@ -121,7 +160,7 @@ fun HomeScreen(
                                 tx = tx,
                                 accountText = accountText(tx, accountNames),
                                 onClick = { onEditTransaction(tx.id) },
-                                onLongClick = { deleteTarget = tx }
+                                onLongClick = { onActions(tx) }
                             )
                         }
                     }
@@ -174,28 +213,28 @@ private fun MonthlySummaryCard(state: HomeUiState) {
             Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceEvenly
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("本月支出", style = MaterialTheme.typography.labelMedium)
                 Text(
-                    AmountFormatter.toDisplayWithSymbol(state.monthlyExpense),
-                    color = ExpenseRed,
+                    LocalHomeDisplay.current.amount(state.monthlyExpense),
+                    color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
             }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("本月收入", style = MaterialTheme.typography.labelMedium)
                 Text(
-                    AmountFormatter.toDisplayWithSymbol(state.monthlyIncome),
-                    color = IncomeGreen,
+                    LocalHomeDisplay.current.amount(state.monthlyIncome),
+                    color = MaterialTheme.colorScheme.primary,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
             }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("结余", style = MaterialTheme.typography.labelMedium)
                 Text(
-                    AmountFormatter.toDisplayWithSymbol(state.monthlyIncome - state.monthlyExpense),
+                    LocalHomeDisplay.current.amount(state.monthlyIncome - state.monthlyExpense),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -237,16 +276,20 @@ private fun BudgetCard(budget: BudgetStatus, onSetBudget: () -> Unit = {}) {
 
 @Composable
 private fun BudgetProgress(title: String, budget: Long, spent: Long) {
+    if (LocalHomeDisplay.current.hidden) {
+        Text("$title  ••••", style = MaterialTheme.typography.titleMedium)
+        return
+    }
     val ratio = if (budget > 0) spent.toFloat() / budget else 0f
     val progressColor = when {
-        ratio > 1f -> ExpenseRed
-        ratio > 0.8f -> WarningOrange
+        ratio > 1f -> MaterialTheme.colorScheme.error
+        ratio > 0.8f -> MaterialTheme.colorScheme.tertiary
         else -> MaterialTheme.colorScheme.primary
     }
     Text(title, style = MaterialTheme.typography.labelMedium)
     Spacer(Modifier.height(6.dp))
     Text(
-        "已用 ${AmountFormatter.toDisplayWithSymbol(spent)} / ${AmountFormatter.toDisplayWithSymbol(budget)}",
+        "已用 ${LocalHomeDisplay.current.amount(spent)} / ${LocalHomeDisplay.current.amount(budget)}",
         style = MaterialTheme.typography.titleMedium
     )
     Spacer(Modifier.height(10.dp))
@@ -259,10 +302,10 @@ private fun BudgetProgress(title: String, budget: Long, spent: Long) {
     Spacer(Modifier.height(6.dp))
     val remaining = budget - spent
     Text(
-        if (remaining >= 0) "剩余 ${AmountFormatter.toDisplayWithSymbol(remaining)}"
-        else "超支 ${AmountFormatter.toDisplayWithSymbol(-remaining)}",
+        if (remaining >= 0) "剩余 ${LocalHomeDisplay.current.amount(remaining)}"
+        else "超支 ${LocalHomeDisplay.current.amount(-remaining)}",
         style = MaterialTheme.typography.bodySmall,
-        color = if (remaining >= 0) MaterialTheme.colorScheme.onSurface else ExpenseRed
+        color = if (remaining >= 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error
     )
 }
 
@@ -278,9 +321,9 @@ private fun DayHeader(summary: DailySummary) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(DateUtils.formatDay(summary.dayTimestamp), style = MaterialTheme.typography.titleSmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            Text("支 ${AmountFormatter.toDisplayWithSymbol(summary.totalExpense)}", color = ExpenseRed, style = MaterialTheme.typography.labelMedium)
-            Text("收 ${AmountFormatter.toDisplayWithSymbol(summary.totalIncome)}", color = IncomeGreen, style = MaterialTheme.typography.labelMedium)
+        Column(horizontalAlignment = Alignment.End) {
+            Text("支 ${LocalHomeDisplay.current.amount(summary.totalExpense)}", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
+            Text("收 ${LocalHomeDisplay.current.amount(summary.totalIncome)}", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
         }
     }
 }
@@ -296,7 +339,7 @@ private fun RepaymentSection(reminders: List<RepaymentReminder>) {
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(Modifier.weight(1f)) {
                         Text(r.accountName, style = MaterialTheme.typography.bodyMedium)
                         Text(
                             "每月${r.repaymentDay}日 · ${if (r.isCredit) "信用" else "贷款"}",
@@ -306,15 +349,15 @@ private fun RepaymentSection(reminders: List<RepaymentReminder>) {
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
                             if (r.daysLeft == 0) "今天到期" else "${r.daysLeft}天后",
-                            color = if (r.daysLeft <= 3) ExpenseRed else MaterialTheme.colorScheme.primary,
+                            color = if (r.daysLeft <= 3) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         if (r.amount > 0) {
                             Text(
-                                "需还 ${AmountFormatter.toDisplayWithSymbol(r.amount)}",
+                                "需还 ${LocalHomeDisplay.current.amount(r.amount)}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = ExpenseRed
+                                color = MaterialTheme.colorScheme.error
                             )
                         }
                     }
@@ -337,9 +380,11 @@ private fun accountText(tx: Transaction, accountNames: Map<Long, String>): Strin
     }
 }
 
+internal fun transactionTitle(tx: Transaction) = tx.categoryName ?: tx.type.displayLabel(tx.loanParentId)
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun TransactionItem(
+internal fun TransactionItem(
     tx: Transaction,
     accountText: String?,
     onClick: () -> Unit,
@@ -349,21 +394,22 @@ private fun TransactionItem(
     val isTransfer = tx.type == TransactionType.TRANSFER
     val color = when {
         isTransfer -> MaterialTheme.colorScheme.onSurface
-        isExpense -> ExpenseRed
-        else -> IncomeGreen
+        isExpense -> MaterialTheme.colorScheme.error
+        else -> MaterialTheme.colorScheme.primary
     }
     val sign = when {
         isTransfer -> ""
         isExpense -> "-"
         else -> "+"
     }
-    val title = tx.categoryName ?: tx.type.label
+    val title = transactionTitle(tx)
+    val hidden = LocalHomeDisplay.current.hidden
     val subtitle = listOfNotNull(
         accountText,
-        if (isTransfer && tx.fee > 0) "手续费 ${AmountFormatter.toDisplayWithSymbol(tx.fee)}" else null,
+        if (isTransfer && tx.fee > 0) "手续费 ${LocalHomeDisplay.current.amount(tx.fee)}" else null,
         tx.counterparty?.takeIf { it.isNotBlank() },
         tx.dueDate?.let { "到期 ${DateUtils.toLocalDate(it)}" },
-        tx.note?.takeIf { it.isNotBlank() }
+        tx.note?.takeIf { !hidden && it.isNotBlank() }
     ).joinToString(" · ")
 
     Row(
@@ -383,7 +429,7 @@ private fun TransactionItem(
             }
         }
         Text(
-            "$sign${AmountFormatter.toDisplayWithSymbol(tx.amount)}",
+            LocalHomeDisplay.current.amount(tx.amount, sign),
             color = color,
             style = MaterialTheme.typography.titleSmall
         )
@@ -398,17 +444,17 @@ private fun DeleteConfirmDialog(
 ) {
     val isExpense = tx.type == TransactionType.EXPENSE || tx.type == TransactionType.LOAN_LEND
     val sign = if (isExpense) "-" else if (tx.type == TransactionType.TRANSFER) "" else "+"
-    val typeName = tx.categoryName ?: tx.type.label
+    val typeName = transactionTitle(tx)
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("删除记录") },
         text = {
-            Text("确定删除这笔记录吗？\n\n$typeName  $sign${AmountFormatter.toDisplayWithSymbol(tx.amount)}\n\n删除后账户余额将自动回退。")
+            Text("确定删除这笔记录吗？\n\n$typeName  ${LocalHomeDisplay.current.amount(tx.amount, sign)}\n\n删除后账户余额将自动回退。")
         },
         confirmButton = {
             TextButton(onClick = onConfirm) {
-                Text("删除", color = ExpenseRed)
+                Text("删除", color = MaterialTheme.colorScheme.error)
             }
         },
         dismissButton = {

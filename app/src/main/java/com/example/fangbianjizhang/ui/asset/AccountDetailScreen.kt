@@ -3,7 +3,9 @@ package com.example.fangbianjizhang.ui.asset
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
@@ -12,13 +14,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.fangbianjizhang.domain.model.Account
 import com.example.fangbianjizhang.domain.model.AccountType
+import com.example.fangbianjizhang.domain.model.Calibration
 import com.example.fangbianjizhang.domain.model.Transaction
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import com.example.fangbianjizhang.domain.model.TransactionType
 import com.example.fangbianjizhang.ui.theme.ExpenseRed
 import com.example.fangbianjizhang.ui.theme.IncomeGreen
@@ -35,7 +40,8 @@ fun AccountDetailScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
-    var showEditDialog by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<Account?>(null) }
+    var showHistory by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     LaunchedEffect(message) {
@@ -47,18 +53,23 @@ fun AccountDetailScreen(
 
     val account = state.account
 
-    if (showEditDialog && account != null) {
-        AccountEditDialog(
-            account = account,
-            onDismiss = { showEditDialog = false },
-            onSave = { newVal ->
-                when (account.type) {
-                    AccountType.CREDIT -> viewModel.setUsedAmount(newVal)
-                    AccountType.LOAN -> viewModel.setLoanRemaining(account.totalLoan ?: 0, newVal)
-                    else -> viewModel.setBalance(newVal)
+    editing?.let { original ->
+        val draft = remember(original) { AccountAmounts(original) }
+        AlertDialog(
+            onDismissRequest = { editing = null }, title = { Text("校准${original.name}") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    draft.Inputs()
+                    Text("仅调整账户金额，不改变历史流水。", style = MaterialTheme.typography.bodySmall)
                 }
-                showEditDialog = false
-            }
+            },
+            confirmButton = {
+                TextButton(enabled = draft.valid && draft.changed, onClick = {
+                    viewModel.calibrate(original, draft.result(), draft.reason)
+                    editing = null
+                }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { editing = null }) { Text("取消") } }
         )
     }
 
@@ -88,11 +99,20 @@ fun AccountDetailScreen(
             item {
                 AccountHeaderCard(
                     account = account,
-                    onEdit = { showEditDialog = true },
+                    onEdit = { editing = account },
                     onRepay = { onRecordRepayment(account.id) }
                 )
             }
 
+            item {
+                TextButton(onClick = { showHistory = !showHistory }) {
+                    Text(if (showHistory) "收起校准记录" else "校准记录（${state.calibrations.size}）")
+                }
+            }
+            if (showHistory) {
+                if (state.calibrations.isEmpty()) item { Text("暂无校准记录，旧版校准不会补记。") }
+                items(state.calibrations) { CalibrationRow(it) }
+            }
             if (state.monthGroups.isEmpty()) {
                 item {
                     Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
@@ -143,8 +163,8 @@ private fun AccountHeaderCard(account: Account, onEdit: () -> Unit, onRepay: () 
                 OutlinedButton(onClick = onEdit) {
                     Text(
                         when (account.type) {
-                            AccountType.CREDIT -> "修改已用额度"
-                            AccountType.LOAN -> "修改剩余待还"
+                            AccountType.CREDIT -> "校准信用账户"
+                            AccountType.LOAN -> "校准贷款"
                             else -> "校准余额"
                         }
                     )
@@ -250,7 +270,7 @@ private fun AccountTransactionItem(
     accountNames: Map<Long, String>,
     onClick: () -> Unit
 ) {
-    val title = tx.categoryName ?: tx.type.label
+    val title = tx.categoryName ?: tx.type.displayLabel(tx.loanParentId)
     val date = DateUtils.formatDay(tx.transactionDate)
     val transferText = if (tx.type == TransactionType.TRANSFER) {
         val from = accountNames[tx.accountId] ?: "?"
@@ -284,55 +304,23 @@ private fun AccountTransactionItem(
     }
 }
 
-@Composable
-private fun AccountEditDialog(
-    account: Account,
-    onDismiss: () -> Unit,
-    onSave: (Long) -> Unit
-) {
-    val label = when (account.type) {
-        AccountType.CREDIT -> "已用额度"
-        AccountType.LOAN -> "剩余待还"
-        else -> "余额"
-    }
-    val initVal = when (account.type) {
-        AccountType.CREDIT -> account.usedAmount ?: 0
-        AccountType.LOAN -> (account.totalLoan ?: 0) - (account.alreadyPaid ?: 0)
-        else -> account.balance
-    }
-    var text by remember { mutableStateOf(AmountFormatter.toDisplay(initVal)) }
-    val parsed = AmountFormatter.parse(text)
-    val loanTooLarge = account.type == AccountType.LOAN &&
-        parsed != null && parsed > (account.totalLoan ?: 0)
-    val error = when {
-        text.isNotBlank() && parsed == null -> "金额无效"
-        loanTooLarge -> "剩余待还不能超过总贷款"
-        else -> null
-    }
+private val calibrationDate = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("修改${account.name}的$label") },
-        text = {
-            OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                label = { Text(label) },
-                isError = error != null,
-                supportingText = { error?.let { Text(it) } },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
-            )
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { parsed?.let(onSave) },
-                enabled = parsed != null && error == null
-            ) { Text("保存") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        }
-    )
+@Composable
+private fun CalibrationRow(entry: Calibration) {
+    val label = when (entry.field) {
+        "balance" -> "余额"
+        "used_amount" -> "已用额度"
+        "installment_amount" -> "分期金额"
+        "total_loan" -> "贷款总额"
+        "already_paid" -> "已还金额"
+        else -> entry.field
+    }
+    fun amount(value: Long?) = value?.let { AmountFormatter.toDisplayWithSymbol(it) } ?: "未设置"
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Text("$label  ${amount(entry.before)} → ${amount(entry.after)}", style = MaterialTheme.typography.titleSmall)
+        Text(calibrationDate.format(Instant.ofEpochMilli(entry.changedAt).atZone(ZoneId.systemDefault())),
+            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        entry.reason?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+    }
 }

@@ -14,6 +14,7 @@ class LedgerMigrationTest {
 
     @Test fun fromVersionOne() = verifyMigration(1)
     @Test fun fromVersionTwo() = verifyMigration(2)
+    @Test fun fromVersionFour() = verifyMigration(4)
     @Test fun fromVersionThree() = verifyMigration(3)
 
     private fun verifyMigration(version: Int) {
@@ -39,11 +40,13 @@ class LedgerMigrationTest {
             // 即使旧迁移尝试写回相同数值，也要让测试失败。
             db.execSQL("""CREATE TRIGGER forbid_account_rewrite BEFORE UPDATE ON accounts
                 BEGIN SELECT RAISE(ABORT, 'upgrade must not change calibrated accounts'); END""")
-            db.execSQL("""INSERT INTO budgets (year_month,amount,created_at,updated_at)
+            if (version == 4) db.execSQL("INSERT INTO budgets (year_month,amount,created_at,updated_at) VALUES ('2026-01',15000,2,2)")
+            else db.execSQL("""INSERT INTO budgets (year_month,amount,created_at,updated_at)
                 VALUES ('2026-01',12000,1,1),('2026-01',15000,2,2)""")
         }
-        helper.runMigrationsAndValidate(name, 4, true, AppDatabase.MIGRATION_1_2,
-            AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4).use { db ->
+        helper.runMigrationsAndValidate(name, 5, true, AppDatabase.MIGRATION_1_2,
+            AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5).use { db ->
+            db.query("SELECT * FROM calibrations").use { assertEquals(0, it.count) }
             db.query("SELECT balance,used_amount,installment_amount,total_loan,already_paid FROM accounts ORDER BY id").use {
                 assertTrue(it.moveToFirst())
                 assertEquals(8700, it.getInt(0))

@@ -22,7 +22,13 @@ private val LightColors = lightColorScheme(
     surfaceContainerLow = SurfaceContainerLight,
     surfaceContainer = SurfaceContainerLight,
     outline = OutlineLight,
-    error = ExpenseRed
+    background = SurfaceLight,
+    onSurfaceVariant = Color(0xFF44534A),
+    secondaryContainer = PrimaryContainer,
+    onSecondaryContainer = OnPrimaryContainer,
+    surfaceContainerHighest = Color.White,
+    tertiary = Color(0xFF884B00),
+    error = Color(0xFFB3261E)
 )
 
 private val DarkColors = darkColorScheme(
@@ -35,7 +41,13 @@ private val DarkColors = darkColorScheme(
     surfaceContainerLow = SurfaceContainerDark,
     surfaceContainer = SurfaceContainerDark,
     outline = OutlineDark,
-    error = ExpenseRedDark
+    background = SurfaceDark,
+    onSurfaceVariant = Color(0xFFBECBC1),
+    secondaryContainer = PrimaryContainerDark,
+    onSecondaryContainer = OnPrimaryContainerDark,
+    surfaceContainerHighest = Color(0xFF25312A),
+    tertiary = Color(0xFFFFCC80),
+    error = Color(0xFFFF948D)
 )
 
 val AppShapes = Shapes(
@@ -57,7 +69,10 @@ fun FangbianTheme(
             val window = (view.context as Activity).window
             window.statusBarColor = colors.surface.toArgb()
             WindowCompat.getInsetsController(window, view)
-                .isAppearanceLightStatusBars = !darkTheme
+                .apply {
+                    isAppearanceLightStatusBars = !darkTheme
+                    isAppearanceLightNavigationBars = !darkTheme
+                }
         }
     }
 

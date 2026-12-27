@@ -4,7 +4,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.fangbianjizhang.domain.model.Account
 import com.example.fangbianjizhang.domain.model.AccountSubType
-import com.example.fangbianjizhang.domain.model.AccountType
 import com.example.fangbianjizhang.domain.repository.AccountRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
@@ -24,26 +23,15 @@ class AccountManageViewModel @Inject constructor(
         .map { AccountManageUiState(it) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AccountManageUiState())
 
-    fun addAccount(
-        name: String, type: AccountType, subType: AccountSubType,
-        balance: Long, totalLimit: Long?, totalLoan: Long?,
-        monthlyPayment: Long?, installmentAmount: Long?, billDay: Int?, repaymentDay: Int?
-    ) {
-        viewModelScope.launch {
-            accountRepo.insert(Account(
-                name = name, type = type, subType = subType,
-                balance = balance, totalLimit = totalLimit,
-                usedAmount = 0, installmentAmount = installmentAmount,
-                totalLoan = totalLoan,
-                alreadyPaid = 0, monthlyPayment = monthlyPayment,
-                billDay = billDay, repaymentDay = repaymentDay,
-                icon = subType.defaultIcon()
-            ))
-        }
-    }
+    val message = MutableStateFlow<String?>(null)
 
-    fun updateAccount(account: Account) {
-        viewModelScope.launch { accountRepo.update(account) }
+    fun save(original: Account?, next: Account, reason: String) {
+        viewModelScope.launch {
+            runCatching {
+                if (original == null) accountRepo.insert(next)
+                else accountRepo.update(original, next, reason)
+            }.onFailure { message.value = it.message ?: "账户保存失败，请重试" }
+        }
     }
 
     fun deleteAccount(id: Long) {

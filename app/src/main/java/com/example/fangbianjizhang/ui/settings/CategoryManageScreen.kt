@@ -1,8 +1,6 @@
 package com.example.fangbianjizhang.ui.settings
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -51,9 +49,11 @@ fun CategoryManageScreen(
             }
 
             LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(state.categories, key = { it.id }) { cat ->
+                items(state.categories.sortedByDescending { it.id in state.pinned }, key = { it.id }) { cat ->
                     CategoryManageItem(
                         category = cat,
+                        pinned = cat.id in state.pinned,
+                        onPin = { viewModel.togglePinned(cat.id) },
                         children = state.childrenMap[cat.id] ?: emptyList(),
                         onExpand = { viewModel.loadChildren(cat.id) },
                         onRename = { dialogState = CatDialogState.Rename(it) },
@@ -77,6 +77,8 @@ fun CategoryManageScreen(
 @Composable
 private fun CategoryManageItem(
     category: Category,
+    pinned: Boolean,
+    onPin: () -> Unit,
     children: List<Category>,
     onExpand: () -> Unit,
     onRename: (Category) -> Unit,
@@ -96,6 +98,7 @@ private fun CategoryManageItem(
             ) {
                 Text(category.icon, modifier = Modifier.padding(end = 8.dp))
                 Text(category.name, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+                TextButton(onClick = onPin) { Text(if (pinned) "取消置顶" else "置顶") }
                 IconButton(onClick = { onRename(category) }) { Icon(Icons.Default.Edit, "编辑", modifier = Modifier.size(18.dp)) }
                 IconButton(onClick = { onDelete(category) }) { Icon(Icons.Default.Delete, "删除", modifier = Modifier.size(18.dp)) }
             }

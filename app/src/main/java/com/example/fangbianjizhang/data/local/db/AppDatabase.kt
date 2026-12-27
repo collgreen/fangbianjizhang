@@ -1,5 +1,8 @@
 package com.example.fangbianjizhang.data.local.db
 
+import com.example.fangbianjizhang.data.local.db.dao.SearchDao
+import com.example.fangbianjizhang.data.local.db.entity.CalibrationEntity
+import com.example.fangbianjizhang.data.local.db.entity.ScheduleCutoff
 import androidx.room.Database
 import com.example.fangbianjizhang.data.local.db.dao.BackupDao
 import androidx.room.RoomDatabase
@@ -22,12 +25,15 @@ import com.example.fangbianjizhang.data.local.db.entity.TransactionEntity
         TransactionEntity::class,
         CategoryEntity::class,
         BudgetEntity::class,
-        RecurringEntity::class
+        RecurringEntity::class,
+        CalibrationEntity::class,
+        ScheduleCutoff::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
+    abstract fun searchDao(): SearchDao
     abstract fun backupDao(): BackupDao
     abstract fun accountDao(): AccountDao
     abstract fun transactionDao(): TransactionDao
@@ -37,6 +43,18 @@ abstract class AppDatabase : RoomDatabase() {
 
     companion object {
         const val DB_NAME = "fangbianjizhang.db"
+
+        // 只扩展结构，不根据历史流水推算余额、还款归属或校准记录。
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(CalibrationEntity.MIGRATION_SQL)
+                db.execSQL(CalibrationEntity.INDEX_SQL)
+                db.execSQL("CREATE TABLE schedule_cutoffs (template_id INTEGER NOT NULL PRIMARY KEY, protected_through INTEGER NOT NULL)")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN loan_parent_id INTEGER")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN calibration_id INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX index_transactions_loan_parent_id ON transactions(loan_parent_id)")
+            }
+        }
 
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {

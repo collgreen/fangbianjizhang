@@ -2,6 +2,7 @@ package com.example.fangbianjizhang.domain.repository
 
 import com.example.fangbianjizhang.domain.model.Account
 import com.example.fangbianjizhang.domain.model.AccountType
+import com.example.fangbianjizhang.domain.model.Calibration
 import kotlinx.coroutines.flow.Flow
 
 data class NetAsset(
@@ -21,15 +22,12 @@ interface AccountRepository {
     suspend fun getByIdOnce(id: Long): Account?
     suspend fun getActiveByIdOnce(id: Long): Account?
     suspend fun insert(account: Account): Long
-    suspend fun update(account: Account)
+    suspend fun update(expected: Account, account: Account, reason: String? = null)
+    fun calibrations(id: Long): Flow<List<Calibration>>
     suspend fun softDelete(id: Long)
     suspend fun updateBalance(id: Long, delta: Long)
     suspend fun updateUsedAmount(id: Long, delta: Long)
     suspend fun updateInstallmentAmount(id: Long, delta: Long)
     suspend fun updateAlreadyPaid(id: Long, delta: Long)
-    /** 手动校准：绝对值写入单字段，不覆盖整行 */
-    suspend fun setBalanceValue(id: Long, value: Long)
-    suspend fun setUsedAmountValue(id: Long, value: Long)
-    suspend fun setAlreadyPaidValue(id: Long, value: Long)
     fun getNetAsset(): Flow<NetAsset>
 }

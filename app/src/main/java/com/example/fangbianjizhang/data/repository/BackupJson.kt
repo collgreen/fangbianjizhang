@@ -17,14 +17,15 @@ internal data class LedgerSnapshot(
     val budgets: List<BudgetEntity>,
     val templates: List<RecurringEntity>,
     val preferences: BackupPreferences?,
-    val exportedAt: Long = System.currentTimeMillis()
+    val exportedAt: Long = System.currentTimeMillis(),
+    val calibrations: List<CalibrationEntity> = emptyList()
 ) {
-    val counts get() = LedgerCounts(accounts.size, categories.size, transactions.size, budgets.size, templates.size)
+    val counts get() = LedgerCounts(accounts.size, categories.size, transactions.size, budgets.size, templates.size, calibrations.size)
 }
 
-/** v1 没有还款拆分，v2 加入拆分，v3 保留原始 ID、删除状态和逐表数量。 */
+/** v1 没有还款拆分，v2 加入拆分，v3 保留原始 ID、删除状态和逐表数量，v4 新增校准及借贷关联。 */
 internal object BackupJson {
-    private const val VERSION = 3
+    private const val VERSION = 4
     private val optionalV1 = setOf("installment_amount", "image_uri", "last_executed_at", "used_part", "installment_part")
 
     fun encode(data: LedgerSnapshot): String = JSONObject().apply {
@@ -33,6 +34,7 @@ internal object BackupJson {
         put("accounts", accountsToJson(data.accounts))
         put("categories", categoriesToJson(data.categories))
         put("transactions", transactionsToJson(data.transactions))
+        put("calibrations", calibrationRows(data.calibrations))
         put("budgets", budgetsToJson(data.budgets))
         put("recurring_templates", recurringToJson(data.templates))
         put("preferences", encodePreferences(requireNotNull(data.preferences)))
@@ -40,10 +42,19 @@ internal object BackupJson {
             put("accounts", data.accounts.size)
             put("categories", data.categories.size)
             put("transactions", data.transactions.size)
+            put("calibrations", data.calibrations.size)
             put("budgets", data.budgets.size)
             put("recurring_templates", data.templates.size)
         })
     }.toString()
+
+    fun calibrationRows(rows: List<CalibrationEntity>) = JSONArray().apply {
+        rows.forEach { c -> put(JSONObject().apply {
+            put("id", c.id); put("account_id", c.accountId); put("field", c.field)
+            put("before_value", c.before ?: JSONObject.NULL); put("after_value", c.after ?: JSONObject.NULL)
+            put("changed_at", c.changedAt); put("reason", c.reason ?: JSONObject.NULL)
+        }) }
+    }
 
     fun encodePreferences(values: BackupPreferences): JSONObject = JSONObject().apply {
         put("theme", values.theme.name)
@@ -107,6 +118,7 @@ internal object BackupJson {
         val arr = JSONArray()
         for (t in list) {
             arr.put(JSONObject().apply {
+                put("loan_parent_id", t.loanParentId ?: JSONObject.NULL); put("calibration_id", t.calibrationId)
                 put("id", t.id); put("type", t.type); put("amount", t.amount)
                 put("category_id", t.categoryId ?: JSONObject.NULL)
                 put("account_id", t.accountId)
@@ -171,7 +183,12 @@ internal object BackupJson {
         val version = root.int("schema_version")
         require(version in 1..VERSION) { "暂不支持备份版本 $version，请检查应用版本" }
         val exportedAt = root.long("exported_at")
-        val legacy = version < VERSION
+        val legacy = version < 3
+        if (version < 4) {
+            require(!root.has("calibrations") || root.getJSONArray("calibrations").length() == 0) {
+                "旧版备份含校准记录，请核对文件版本"
+            }
+        }
         val counts = if (legacy) null else root.getJSONObject("counts")
         val prefs = if (version == 1 && !root.has("preferences")) null
             else decodePreferences(root.getJSONObject("preferences"))
@@ -228,12 +245,17 @@ internal object BackupJson {
             )
         }
         val transactions = rows("transactions") {
+            if (version < 4) require(isNull("loan_parent_id") && (!has("calibration_id") || long("calibration_id") == 0L)) {
+                "旧版备份含借贷或校准关联，请核对文件版本"
+            }
             TransactionEntity(
                 id = long("id"), type = enumValueOf<TransactionType>(text("type")).name,
                 amount = long("amount"), categoryId = optionalLong("category_id"), accountId = long("account_id"),
                 targetAccountId = optionalLong("target_account_id"), fee = long("fee"),
                 counterparty = optionalText("counterparty"), dueDate = optionalLong("due_date"),
                 note = optionalText("note"), imageUri = optionalText("image_uri"),
+                loanParentId = if (version >= 4) optionalLong("loan_parent_id") else null,
+                calibrationId = if (version >= 4) long("calibration_id") else 0L,
                 transactionDate = long("transaction_date"), recurringId = optionalLong("recurring_id"),
                 usedPart = optionalLong("used_part"), installmentPart = optionalLong("installment_part"),
                 isDeleted = deleted(), deletedAt = optionalLong("deleted_at"),
@@ -246,10 +268,15 @@ internal object BackupJson {
                 yearMonth = text("year_month"), createdAt = long("created_at"), updatedAt = updated()
             )
         }
+        val calibrations = if (version < 4) emptyList() else rows("calibrations") {
+            CalibrationEntity(id = long("id"), accountId = long("account_id"), field = text("field"),
+                before = optionalLong("before_value"), after = optionalLong("after_value"),
+                changedAt = long("changed_at"), reason = optionalText("reason"))
+        }
         val history = if (legacy && prefs?.budgetMode == BudgetMode.NONE) {
             migrateDisabledBudget(budgets, exportedAt)
         } else budgets
-        return LedgerSnapshot(accounts, categories, transactions, history, templates, prefs, exportedAt)
+        return LedgerSnapshot(accounts, categories, transactions, history, templates, prefs, exportedAt, calibrations)
     }
 
     private fun migrateDisabledBudget(budgets: List<BudgetEntity>, exportedAt: Long): List<BudgetEntity> {

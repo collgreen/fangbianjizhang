@@ -57,6 +57,10 @@ class RecurringManageViewModel @Inject constructor(
                         require(plan == latest) { "到期日期已变化，请重新确认" }
                         if (backfill) {
                             require(!latest.tooMany) { "暂停超过 36 期，请手动补记" }
+                            val cutoff = recurringRepo.protectedThrough(current.id)
+                            require(cutoff == null || current.nextDueDate > cutoff) {
+                                "部分周期早于校准或恢复时间，请跳过旧期并在核对后手动补记"
+                            }
                             current.nextDueDate
                         } else latest.next
                     } else null

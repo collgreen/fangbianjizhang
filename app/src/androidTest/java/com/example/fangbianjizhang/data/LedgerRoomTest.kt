@@ -48,7 +48,8 @@ class LedgerRoomTest {
         for ((expression, cents) in listOf("12×3" to 3600L, "10÷2" to 500L)) {
             val vm = withContext(Dispatchers.Main) {
                 RecordViewModel(insert, update, delete, CategoryRepositoryImpl(db.categoryDao()),
-                    accounts, transactions, SavedStateHandle())
+                    accounts, transactions, com.example.fangbianjizhang.data.local.datastore.RecordShortcuts(
+                        InstrumentationRegistry.getInstrumentation().context), SavedStateHandle())
             }
             try {
                 withTimeout(10000) { vm.uiState.first { it.accountId == 1L } }
@@ -128,5 +129,60 @@ class LedgerRoomTest {
         assertEquals(1, db.backupDao().transactions().size)
         assertEquals(9000L, accounts.getByIdOnce(1)!!.balance)
         assertEquals(500L, accounts.getByIdOnce(2)!!.usedAmount!!)
+    }
+
+    @Test fun calibrationOnTargetSkipsPastPeriodsWithoutClaimingExecutionThenPostsNextPeriod() = runBlocking {
+        accounts.insert(cash)
+        accounts.insert(cash.copy(id = 2, balance = 0))
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        fun day(offset: Long) = today.plusDays(offset).atStartOfDay(zone).toInstant().toEpochMilli()
+        // 4 天一期，校准前的两期为 -7、-3，下一期为 +1；不按固定毫秒数跨夏令时。
+        val id = recurring.insert(template.copy(frequency = Frequency.CUSTOM_DAYS, dayOfMonth = null,
+            intervalDays = 4, nextDueDate = day(-7)))
+        val target = checkNotNull(accounts.getByIdOnce(2))
+        accounts.update(target, target.copy(balance = 1234_56), "转入户已核对")
+        val now = System.currentTimeMillis()
+        assertEquals(0, execute(now).sumOf { it.posted })
+        val skipped = checkNotNull(recurring.find(id))
+        assertTrue(skipped.isEnabled)
+        assertEquals(day(1), skipped.nextDueDate)
+        assertNull(skipped.lastExecutedAt)
+        assertTrue(db.backupDao().transactions().isEmpty())
+        assertEquals(100_00L, accounts.getByIdOnce(1)!!.balance)
+        assertEquals(1234_56L, accounts.getByIdOnce(2)!!.balance)
+
+        assertEquals(1, execute(day(1)).single().posted)
+        assertTrue(execute(day(1)).isEmpty())
+        val posted = db.backupDao().transactions().single()
+        assertEquals(id, posted.recurringId)
+        assertEquals(day(1), posted.transactionDate)
+        assertEquals(day(5), recurring.find(id)!!.nextDueDate)
+        assertNotNull(recurring.find(id)!!.lastExecutedAt)
+        assertEquals(90_00L, accounts.getByIdOnce(1)!!.balance)
+        assertEquals(1244_56L, accounts.getByIdOnce(2)!!.balance)
+    }
+
+    @Test fun unrelatedCalibrationDoesNotSkipDueTransfer() = runBlocking {
+        accounts.insert(cash)
+        accounts.insert(cash.copy(id = 2, balance = 0))
+        accounts.insert(cash.copy(id = 3, balance = 0))
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val due = today.minusDays(7).atStartOfDay(zone).toInstant().toEpochMilli()
+        val next = today.plusDays(7).atStartOfDay(zone).toInstant().toEpochMilli()
+        val id = recurring.insert(template.copy(frequency = Frequency.CUSTOM_DAYS, dayOfMonth = null,
+            intervalDays = 14, nextDueDate = due))
+        val other = checkNotNull(accounts.getByIdOnce(3))
+        accounts.update(other, other.copy(balance = -1_23), "无关账户核对")
+        assertEquals(1, execute().single().posted)
+        val posted = db.backupDao().transactions().single()
+        assertEquals(id, posted.recurringId)
+        assertEquals(due, posted.transactionDate)
+        assertEquals(next, recurring.find(id)!!.nextDueDate)
+        assertNotNull(recurring.find(id)!!.lastExecutedAt)
+        assertEquals(90_00L, accounts.getByIdOnce(1)!!.balance)
+        assertEquals(10_00L, accounts.getByIdOnce(2)!!.balance)
+        assertEquals(-1_23L, accounts.getByIdOnce(3)!!.balance)
     }
 }

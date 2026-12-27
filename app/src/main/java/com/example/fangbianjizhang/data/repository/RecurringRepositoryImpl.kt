@@ -36,6 +36,10 @@ class RecurringRepositoryImpl @Inject constructor(
     override suspend fun advance(id: Long, expected: Long, nextDate: Long): Boolean =
         dao.advance(id, expected, nextDate, System.currentTimeMillis()) == 1
 
+    override suspend fun protectedThrough(id: Long) = dao.protectedThrough(id)
+    override suspend fun skip(id: Long, expected: Long, nextDate: Long) =
+        dao.skip(id, expected, nextDate, System.currentTimeMillis()) == 1
+
     override suspend fun hasOccurrence(id: Long, due: Long): Boolean = dao.hasOccurrence(id, due)
 
     override suspend fun softDelete(id: Long) =

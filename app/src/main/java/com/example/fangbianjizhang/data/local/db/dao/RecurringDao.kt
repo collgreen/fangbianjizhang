@@ -36,6 +36,13 @@ interface RecurringDao {
         WHERE id = :id AND is_enabled = 1 AND is_deleted = 0 AND next_due_date = :expected""")
     suspend fun advance(id: Long, expected: Long, nextDate: Long, now: Long): Int
 
+    @Query("SELECT protected_through FROM schedule_cutoffs WHERE template_id = :id")
+    suspend fun protectedThrough(id: Long): Long?
+
+    @Query("""UPDATE recurring_templates SET next_due_date = :nextDate, updated_at = :now
+        WHERE id = :id AND is_enabled = 1 AND is_deleted = 0 AND next_due_date = :expected""")
+    suspend fun skip(id: Long, expected: Long, nextDate: Long, now: Long): Int
+
     @Query("SELECT EXISTS(SELECT 1 FROM transactions WHERE recurring_id = :id AND transaction_date = :due)")
     suspend fun hasOccurrence(id: Long, due: Long): Boolean
 

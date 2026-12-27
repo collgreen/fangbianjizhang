@@ -5,13 +5,16 @@ object Routes {
     const val ASSET = "asset"
     const val STATISTICS = "statistics"
     const val SETTINGS = "settings"
-    const val RECORD = "record?presetType={presetType}&presetTargetId={presetTargetId}"
+    const val RECORD = "record?presetType={presetType}&presetTargetId={presetTargetId}&repeatId={repeatId}"
     const val RECORD_EDIT = "record/{transactionId}"
     const val ACCOUNT_DETAIL = "account_detail/{accountId}"
     const val CATEGORY_MANAGE = "category_manage"
     const val BUDGET_SETTING = "budget_setting"
     const val RECURRING_MANAGE = "recurring_manage"
     const val ACCOUNT_MANAGE = "account_manage"
+
+    const val LOANS = "loans"
+    fun repeat(id: Long) = "record?repeatId=$id"
 
     fun record() = "record"
 

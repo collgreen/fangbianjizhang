@@ -2,6 +2,7 @@ package com.example.fangbianjizhang.data
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.database.sqlite.SQLiteDatabase
 import androidx.room.Room
 import androidx.room.testing.MigrationTestHelper
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -33,13 +34,14 @@ class UpgradeNoticeTest {
     }
     private val name = "notice-${UUID.randomUUID()}.db"
     private val notice = UpgradeNotice(context, name)
-    private val prefs = context.getSharedPreferences("schedule_baseline_v220", Context.MODE_PRIVATE)
-    private val temp = File(context.noBackupFilesDir, "$name.upgrade-v220.json.tmp")
+    private val prefs = context.getSharedPreferences("schedule_baseline_v230", Context.MODE_PRIVATE)
+    private val previous = context.getSharedPreferences("schedule_baseline_v220", Context.MODE_PRIVATE)
 
     @get:Rule val helper = MigrationTestHelper(instrumentation, AppDatabase::class.java)
 
     @After fun cleanup() {
         context.deleteDatabase(name)
+        check(previous.edit().remove(name).commit())
         check(prefs.edit().remove(name).commit())
         work.deleteRecursively()
     }
@@ -48,7 +50,11 @@ class UpgradeNoticeTest {
         seed()
         val next = open()
         val expected = listOf(SkippedSchedule("月供", 1L, next))
-        assertTrue(next > UpgradeSnapshot.cutoff(context, name))
+        val installed = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime
+        assertEquals(installed, UpgradeSnapshot.cutoff(context, name))
+        assertTrue(next > installed)
+        assertEquals(installed, prefs.getLong(name, -1))
+        assertFalse(previous.contains(name))
         // 模拟事务提交后、写入完成标记前退出进程；第二次开库时已没有旧期可查。
         check(prefs.edit().remove(name).commit())
         assertEquals(next, open())
@@ -61,8 +67,13 @@ class UpgradeNoticeTest {
     @Test fun noticeWriteFailureRollsBackScheduleAndAllowsRetry() {
         seed()
         UpgradeSnapshot.ensure(context, name)
+        notice.save(emptyList())
+        val noticeFile = checkNotNull(work.listFiles()).single { it.isFile && it.name.startsWith(name) }
+        notice.dismiss()
+        val temp = File(noticeFile.path + ".tmp")
         check(temp.mkdir()) // 让文件写入失败，不依赖模拟器剩余空间。
-        val room = Room.databaseBuilder(context, AppDatabase::class.java, name).build()
+        val room = Room.databaseBuilder(context, AppDatabase::class.java, name)
+            .addMigrations(AppDatabase.MIGRATION_4_5).build()
         try {
             val sql = room.openHelper.writableDatabase
             assertTrue(runCatching { UpgradeScheduleGuard(context, name).onOpen(sql) }.isFailure)
@@ -79,6 +90,21 @@ class UpgradeNoticeTest {
 
     @Test fun newInstallationDoesNotShowNoticeEvenAfterReopen() {
         repeat(2) { open() }
+        assertNull(notice.pending())
+    }
+
+    @Test fun v220GuardDoesNotSuppressNewNoticeOrSkipAnOfflinePeriod() {
+        seed()
+        assertTrue(previous.edit().putLong(name, 12345L).commit())
+        SQLiteDatabase.openDatabase(context.getDatabasePath(name).path, null, SQLiteDatabase.OPEN_READWRITE).use {
+            it.execSQL("UPDATE recurring_templates SET next_due_date=12346 WHERE id=1")
+        }
+        assertEquals(12346L, open())
+        assertEquals(emptyList<SkippedSchedule>(), notice.pending())
+        assertEquals(12345L, prefs.getLong(name, -1))
+        assertEquals(12345L, previous.getLong(name, -1))
+        notice.dismiss()
+        assertEquals(12346L, open())
         assertNull(notice.pending())
     }
 

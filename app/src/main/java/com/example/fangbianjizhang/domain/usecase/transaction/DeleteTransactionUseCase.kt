@@ -15,6 +15,7 @@ class DeleteTransactionUseCase @Inject constructor(
         runner {
             val t = transactionRepo.getByIdOnce(id) ?: return@runner
             check(expected == null || expected == t) { "流水已变更，请重新打开后删除" }
+            transactionRepo.requireReversible(t)
             // 抢占有效行成功才冲销；冲销失败时由同一事务回滚软删除。
             if (transactionRepo.softDelete(id)) balanceAdjuster.reverse(t)
         }

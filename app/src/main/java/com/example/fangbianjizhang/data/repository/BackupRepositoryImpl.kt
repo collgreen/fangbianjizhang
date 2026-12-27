@@ -1,5 +1,7 @@
 package com.example.fangbianjizhang.data.repository
 
+import com.example.fangbianjizhang.data.local.datastore.RecordShortcuts
+import java.security.MessageDigest
 import android.content.Context
 import android.net.Uri
 import com.example.fangbianjizhang.data.local.datastore.PreferencesManager
@@ -58,7 +60,8 @@ class BackupRepositoryImpl @Inject constructor(
     }
 
     private suspend fun snapshot() = LedgerSnapshot(
-        dao.accounts(), dao.categories(), dao.transactions(), dao.budgets(), dao.templates(), prefs.snapshot()
+        dao.accounts(), dao.categories(), dao.transactions(), dao.budgets(), dao.templates(), prefs.snapshot(),
+        calibrations = dao.calibrations()
     )
 
     override suspend fun exportJson(outputUri: Uri, password: String?): Result<Unit> = onIo {
@@ -79,7 +82,9 @@ class BackupRepositoryImpl @Inject constructor(
         override val current = before.counts
         override val incoming = data.counts
         override val exportedAt = data.exportedAt
-        override val warnings = data.validate()
+        override val warnings = data.validate() + if (upgradeSchedule == null && data.templates.any {
+            it.isEnabled && !it.isDeleted && it.nextDueDate <= System.currentTimeMillis()
+        }) listOf("恢复前已到期的定期扣款不会自动补扣，请核对后按需手动补记。") else emptyList()
         var confirmed = false
     }
 
@@ -92,7 +97,12 @@ class BackupRepositoryImpl @Inject constructor(
 
     override suspend fun previewPrevious(): Result<RestorePlan> = onIo {
         val file = copies.latest() ?: error("没有可恢复的本机副本")
-        prepare(file.inputStream().use { String(readBytesLimited(it), Charsets.UTF_8) })
+        val plan = prepare(file.inputStream().use { String(readBytesLimited(it), Charsets.UTF_8) })
+        val expected = copies.expectedBaseline(file)
+        check(if (expected == null) plan.before.calibrations.isEmpty() else expected == baseline(plan.before)) {
+            "恢复后又手动校准过账户，不能撤销恢复。请先导出当前账本并核对。"
+        }
+        plan
     }
 
     override suspend fun previewUpgradeSnapshot(): Result<RestorePlan> =
@@ -115,12 +125,18 @@ class BackupRepositoryImpl @Inject constructor(
                 row.copy(nextDueDate = next)
             }
             LedgerSnapshot(source.accounts(), source.categories(), source.transactions(), source.budgets(),
-                templates, preferences, capturedAt)
+                templates, preferences, capturedAt, source.calibrations())
         }
         Plan(runner { snapshot() }, incoming, changes)
     }
 
-    private suspend fun prepare(json: String): RestorePlan {
+    private fun baseline(data: LedgerSnapshot): String {
+        val rows = BackupJson.calibrationRows(data.calibrations.sortedBy { it.id })
+        val hash = MessageDigest.getInstance("SHA-256").digest(rows.toString().toByteArray())
+        return android.util.Base64.encodeToString(hash, android.util.Base64.NO_WRAP)
+    }
+
+    private suspend fun prepare(json: String): Plan {
         val incoming = BackupJson.decode(json)
         return Plan(runner { snapshot() }, incoming)
     }
@@ -141,13 +157,14 @@ class BackupRepositoryImpl @Inject constructor(
         checkSize(original.size.toLong())
         // 用户已经确认；完成提交和偏好交接，避免退出设置页时只做一半。
         withContext(NonCancellable) {
-            val copy = copies.stage(original, plan.data.preferences)
+            val copy = copies.stage(original, plan.data.preferences, baseline(plan.data))
             try {
                 runner {
                     val before = plan.before
                     check(dao.accounts() == before.accounts && dao.categories() == before.categories &&
                         dao.transactions() == before.transactions && dao.templates() == before.templates &&
-                        dao.budgets() == before.budgets && prefs.snapshot() == before.preferences) {
+                        dao.budgets() == before.budgets && dao.calibrations() == before.calibrations &&
+                        prefs.snapshot() == before.preferences) {
                         "预览后账本或设置已变化，请重新预览"
                     }
                     if (plan.upgradeSchedule != null) {
@@ -162,6 +179,7 @@ class BackupRepositoryImpl @Inject constructor(
                 copies.discard(copy)
                 throw e
             }
+            RecordShortcuts.clear(context)
             copies.prune(copy)
             // Room 已提交，偏好失败只能单独重试，不能把账本恢复报成失败。
             try {
@@ -175,6 +193,8 @@ class BackupRepositoryImpl @Inject constructor(
     }
 
     private suspend fun replace(data: LedgerSnapshot) {
+        dao.clearCutoffs()
+        dao.clearCalibrations()
         dao.clearTransactions()
         dao.clearTemplates()
         dao.clearBudgets()
@@ -184,6 +204,8 @@ class BackupRepositoryImpl @Inject constructor(
         dao.insertCategories(data.categories)
         dao.insertTemplates(data.templates)
         dao.insertTransactions(data.transactions)
+        dao.insertCalibrations(data.calibrations)
+        dao.protectRestoredSchedules(System.currentTimeMillis())
         dao.insertBudgets(data.budgets)
     }
 
@@ -223,7 +245,7 @@ class BackupRepositoryImpl @Inject constructor(
                         val cat = t.categoryId?.let { categories[it]?.name } ?: ""
                         val acc = accounts[t.accountId]?.name ?: ""
                         val amt = AmountFormatter.toDisplay(t.amount)
-                        val typeLabel = runCatching { TransactionType.valueOf(t.type).label }
+                        val typeLabel = runCatching { TransactionType.valueOf(t.type).displayLabel(t.loanParentId) }
                             .getOrDefault(t.type)
                         val date = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.CHINA)
                             .format(java.util.Date(t.transactionDate))

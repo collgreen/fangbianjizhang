@@ -10,6 +10,16 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.hilt.navigation.compose.hiltViewModel
+import kotlinx.coroutines.launch
+import com.example.fangbianjizhang.ui.loans.LoansScreen
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -31,16 +41,46 @@ import com.example.fangbianjizhang.ui.settings.SettingsScreen
 import com.example.fangbianjizhang.ui.statistics.StatisticsScreen
 
 private const val DURATION = 260
+private const val UPDATE_SETTINGS = "update_settings"
 
 @Composable
-fun AppNavHost() {
+fun AppNavHost(
+    undo: UndoViewModel = hiltViewModel(),
+    checkRequested: Boolean = false,
+    onCheckHandled: () -> Unit = {}
+) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
 
     val showBottomBar = currentRoute in bottomNavItems.map { it.route }
+    LaunchedEffect(checkRequested, currentRoute) {
+        // 在表单上方打开设置，不走底栏清栈逻辑；返回后继续编辑原表单。
+        if (checkRequested && currentRoute != null && currentRoute != Routes.SETTINGS && currentRoute != UPDATE_SETTINGS) {
+            navController.navigate(UPDATE_SETTINGS) { launchSingleTop = true }
+        }
+    }
 
+    val messages = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val repeat: (Long) -> Unit = { id ->
+        navController.navigate(Routes.repeat(id)) {
+            // 保存副本后返回流水列表，不回到仍可操作的旧编辑表单。
+            if (currentRoute == Routes.RECORD_EDIT) popUpTo(Routes.RECORD_EDIT) { inclusive = true }
+        }
+    }
+    val created: (Long) -> Unit = { id ->
+        navController.popBackStack()
+        scope.launch {
+            messages.currentSnackbarData?.dismiss()
+            val record = undo.load(id)
+            if (record != null && messages.showSnackbar("已记账", "撤销", duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) {
+                messages.showSnackbar(undo.reverse(record))
+            }
+        }
+    }
     Scaffold(
+        snackbarHost = { SnackbarHost(messages) },
         bottomBar = {
             if (showBottomBar) {
                 BottomNavBar(currentRoute) { route ->
@@ -76,6 +116,8 @@ fun AppNavHost() {
         ) {
             composable(Routes.HOME) {
                 HomeScreen(
+                    onRepeatTransaction = repeat,
+                    onLoans = { navController.navigate(Routes.LOANS) },
                     onEditTransaction = { txId ->
                         navController.navigate(Routes.recordEdit(txId))
                     },
@@ -83,6 +125,10 @@ fun AppNavHost() {
                         navController.navigate(Routes.BUDGET_SETTING)
                     }
                 )
+            }
+            composable(Routes.LOANS) {
+                LoansScreen(onBack = { navController.popBackStack() },
+                    onOpen = { id -> navController.navigate(Routes.recordEdit(id)) })
             }
             composable(Routes.ASSET) {
                 AssetScreen(
@@ -92,10 +138,18 @@ fun AppNavHost() {
                 )
             }
             composable(Routes.STATISTICS) { StatisticsScreen() }
-            composable(Routes.SETTINGS) { SettingsScreen(navController) }
+            composable(Routes.SETTINGS) {
+                SettingsScreen(navController, checkRequested = checkRequested && currentRoute == Routes.SETTINGS,
+                    onCheckHandled = onCheckHandled)
+            }
+            composable(UPDATE_SETTINGS) {
+                SettingsScreen(navController, checkRequested = checkRequested && currentRoute == UPDATE_SETTINGS,
+                    onCheckHandled = onCheckHandled)
+            }
             composable(
                 Routes.RECORD,
                 arguments = listOf(
+                    navArgument("repeatId") { type = NavType.LongType; defaultValue = -1L },
                     navArgument("presetType") {
                         type = NavType.StringType
                         nullable = true
@@ -106,11 +160,11 @@ fun AppNavHost() {
                         defaultValue = -1L
                     }
                 )
-            ) { RecordScreen(onBack = { navController.popBackStack() }) }
+            ) { RecordScreen(onBack = { navController.popBackStack() }, onRepeat = repeat, onCreated = created) }
             composable(
                 Routes.RECORD_EDIT,
                 arguments = listOf(navArgument("transactionId") { type = NavType.LongType })
-            ) { RecordScreen(onBack = { navController.popBackStack() }) }
+            ) { RecordScreen(onBack = { navController.popBackStack() }, onRepeat = repeat, onCreated = created) }
             composable(
                 Routes.ACCOUNT_DETAIL,
                 arguments = listOf(navArgument("accountId") { type = NavType.LongType })

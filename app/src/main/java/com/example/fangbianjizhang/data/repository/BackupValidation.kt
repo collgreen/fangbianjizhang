@@ -19,7 +19,19 @@ internal fun LedgerSnapshot.validate(): List<String> {
     val accountsById = accounts.index("账户") { it.id }
     val categoriesById = categories.index("分类") { it.id }
     val templatesById = templates.index("定期扣款") { it.id }
-    transactions.index("流水") { it.id }
+    val byId = transactions.index("流水") { it.id }
+    val audit = calibrations.index("校准记录") { it.id }
+    calibrations.forEach { row ->
+        val fields = when (accountsById[row.accountId]?.type) {
+            "FUND", "INVESTMENT" -> setOf("balance")
+            "CREDIT" -> setOf("used_amount", "installment_amount")
+            "LOAN" -> setOf("total_loan", "already_paid")
+            else -> emptySet()
+        }
+        require(row.field in fields && row.before != row.after && row.after != null &&
+            row.changedAt > 0 && (row.reason?.length ?: 0) <= 200) { "校准记录 ${row.id} 不完整或账户类型不匹配" }
+    }
+    val repaid = mutableMapOf<Long, Long>()
     budgets.index("预算") { it.id }
     // 预检既用于文件，也用于恢复前的本机副本。副本直接来自数据库，未经过 JSON 解码。
     accounts.forEach { row ->
@@ -50,6 +62,22 @@ internal fun LedgerSnapshot.validate(): List<String> {
     }
     var uncertainRepayments = 0
     transactions.forEach { row ->
+        require(row.calibrationId == 0L || audit[row.calibrationId]?.let {
+            it.accountId == row.accountId || it.accountId == row.targetAccountId
+        } == true) { "流水 ${row.id} 的校准记录无效" }
+        row.loanParentId?.let { id ->
+            val parent = byId[id]
+            require(parent != null && parent.loanParentId == null && parent.id != row.id) { "归还流水 ${row.id} 缺少有效原单" }
+            // 已删除的归还明细仍须保留，但原单后来可能被修改或删除。
+            if (!row.isDeleted) {
+                require(!parent.isDeleted && parent.accountId == row.accountId && row.recurringId == null &&
+                    ((parent.type == "LOAN_LEND" && row.type == "LOAN_BORROW") ||
+                     (parent.type == "LOAN_BORROW" && row.type == "LOAN_LEND"))) { "归还流水 ${row.id} 与原单不匹配" }
+                val total = Math.addExact(repaid[id] ?: 0L, row.amount)
+                require(total <= parent.amount) { "借贷 ${parent.id} 归还超过本金" }
+                repaid[id] = total
+            }
+        }
         val isTransfer = TransactionType.valueOf(row.type) == TransactionType.TRANSFER
         require(isTransfer || (row.targetAccountId == null && row.fee == 0L)) {
             "流水 ${row.id} 不是转账，不能有转入账户或手续费"

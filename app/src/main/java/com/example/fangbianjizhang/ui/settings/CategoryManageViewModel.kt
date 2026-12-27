@@ -2,6 +2,7 @@ package com.example.fangbianjizhang.ui.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.fangbianjizhang.data.local.datastore.RecordShortcuts
 import com.example.fangbianjizhang.domain.model.Category
 import com.example.fangbianjizhang.domain.model.CategoryType
 import com.example.fangbianjizhang.domain.repository.CategoryRepository
@@ -14,11 +15,13 @@ import javax.inject.Inject
 data class CategoryManageUiState(
     val type: CategoryType = CategoryType.EXPENSE,
     val categories: List<Category> = emptyList(),
+    val pinned: Set<Long> = emptySet(),
     val childrenMap: Map<Long, List<Category>> = emptyMap()
 )
 
 @HiltViewModel
 class CategoryManageViewModel @Inject constructor(
+    private val shortcuts: RecordShortcuts,
     private val categoryRepo: CategoryRepository
 ) : ViewModel() {
 
@@ -41,6 +44,13 @@ class CategoryManageViewModel @Inject constructor(
                 )
             }
         }
+    }
+
+    fun togglePinned(id: Long) {
+        val state = _state.value
+        if (state.categories.none { it.id == id }) return
+        shortcuts.setPinned(id, id !in state.pinned)
+        _state.value = state.copy(pinned = shortcuts.pinned(state.categories))
     }
 
     fun addCategory(name: String) {
@@ -88,7 +98,7 @@ class CategoryManageViewModel @Inject constructor(
         categoriesJob?.cancel()
         categoriesJob = viewModelScope.launch {
             categoryRepo.getTopLevelByType(_state.value.type).collect { cats ->
-                _state.value = _state.value.copy(categories = cats)
+                _state.value = _state.value.copy(categories = cats, pinned = shortcuts.pinned(cats))
             }
         }
     }

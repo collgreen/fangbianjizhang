@@ -3,9 +3,12 @@ package com.example.fangbianjizhang.data.local.db.dao
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
-import androidx.room.Update
 import androidx.room.Transaction
 import com.example.fangbianjizhang.data.local.db.entity.AccountEntity
+import com.example.fangbianjizhang.data.local.db.entity.CalibrationEntity
+import com.example.fangbianjizhang.data.mapper.toDomain
+import com.example.fangbianjizhang.domain.model.Account
+import com.example.fangbianjizhang.domain.model.changesTo
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -26,8 +29,47 @@ interface AccountDao {
     @Insert
     suspend fun insert(entity: AccountEntity): Long
 
-    @Update
-    suspend fun update(entity: AccountEntity)
+    @Query("SELECT * FROM calibrations WHERE account_id = :id ORDER BY changed_at DESC, id DESC")
+    fun calibrations(id: Long): Flow<List<CalibrationEntity>>
+
+    @Insert
+    suspend fun insertCalibrations(entries: List<CalibrationEntity>)
+
+    @Query("""UPDATE accounts SET name = :name, total_limit = :limitValue, monthly_payment = :monthly,
+        bill_day = :billDay, repayment_day = :repaymentDay, updated_at = :now WHERE id = :id AND is_deleted = 0""")
+    suspend fun editSettings(id: Long, name: String, limitValue: Long?, monthly: Long?, billDay: Int?, repaymentDay: Int?, now: Long)
+
+    @Query("""UPDATE accounts SET balance = :balance, used_amount = :used, installment_amount = :installment,
+        total_loan = :total, already_paid = :paid, updated_at = :now WHERE id = :id AND is_deleted = 0""")
+    suspend fun editAmounts(id: Long, balance: Long, used: Long?, installment: Long?, total: Long?, paid: Long?, now: Long)
+
+    // 只保护当时已存在的相关模板；其他账户与后来新建的模板不受影响。
+    @Query("""INSERT OR REPLACE INTO schedule_cutoffs (template_id,protected_through)
+        SELECT t.id, MAX(:now, COALESCE(c.protected_through, :now)) FROM recurring_templates t
+        LEFT JOIN schedule_cutoffs c ON c.template_id = t.id
+        WHERE t.is_deleted = 0 AND (t.source_account_id = :id OR t.target_account_id = :id)""")
+    suspend fun protectSchedules(id: Long, now: Long)
+
+    /** 在同一写事务中核对打开表单时的原值，拒绝陈旧输入、软删除和重复提交。 */
+    @Transaction
+    suspend fun edit(expected: Account, next: Account, reason: String?) {
+        val current = getByIdOnce(expected.id)?.takeUnless { it.isDeleted }?.toDomain()
+        check(current == expected) { "账户已变动，请重新打开后核对金额" }
+        val now = System.currentTimeMillis()
+        val changes = expected.changesTo(next, reason, now)
+        if (changes.isNotEmpty()) {
+            editAmounts(next.id, next.balance, next.usedAmount, next.installmentAmount, next.totalLoan, next.alreadyPaid, now)
+            protectSchedules(next.id, now)
+            insertCalibrations(changes.map {
+                CalibrationEntity(accountId = next.id, field = it.field, before = it.before,
+                    after = it.after, changedAt = it.changedAt, reason = it.reason)
+            })
+        }
+        if (expected.name != next.name || expected.totalLimit != next.totalLimit || expected.monthlyPayment != next.monthlyPayment ||
+            expected.billDay != next.billDay || expected.repaymentDay != next.repaymentDay) {
+            editSettings(next.id, next.name, next.totalLimit, next.monthlyPayment, next.billDay, next.repaymentDay, now)
+        }
+    }
 
     @Transaction
     suspend fun softDelete(id: Long, now: Long) {
@@ -50,17 +92,6 @@ interface AccountDao {
 
     @Query("UPDATE accounts SET already_paid = COALESCE(already_paid, 0) + :delta, updated_at = :now WHERE id = :id")
     suspend fun updateAlreadyPaid(id: Long, delta: Long, now: Long)
-
-    /** 手动校准余额：单语句绝对值写入，避免整行覆盖造成的并发丢失更新 */
-    @Query("UPDATE accounts SET balance = :value, updated_at = :now WHERE id = :id")
-    suspend fun setBalance(id: Long, value: Long, now: Long)
-
-    @Query("UPDATE accounts SET used_amount = :value, updated_at = :now WHERE id = :id")
-    suspend fun setUsedAmount(id: Long, value: Long, now: Long)
-
-    /** 手动校准贷款已还金额：绝对值写入，用于"修改剩余待还" */
-    @Query("UPDATE accounts SET already_paid = :value, updated_at = :now WHERE id = :id")
-    suspend fun setAlreadyPaid(id: Long, value: Long, now: Long)
 
     @Query("UPDATE accounts SET installment_amount = COALESCE(installment_amount, 0) + :delta, updated_at = :now WHERE id = :id")
     suspend fun updateInstallmentAmount(id: Long, delta: Long, now: Long)

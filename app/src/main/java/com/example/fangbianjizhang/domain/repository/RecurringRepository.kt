@@ -11,6 +11,8 @@ interface RecurringRepository {
     suspend fun find(id: Long): RecurringTemplate?
     suspend fun setEnabled(id: Long, enabled: Boolean, resumeDate: Long? = null)
     suspend fun advance(id: Long, expected: Long, nextDate: Long): Boolean
+    suspend fun protectedThrough(id: Long): Long?
+    suspend fun skip(id: Long, expected: Long, nextDate: Long): Boolean
     suspend fun hasOccurrence(id: Long, due: Long): Boolean
     suspend fun softDelete(id: Long)
 }

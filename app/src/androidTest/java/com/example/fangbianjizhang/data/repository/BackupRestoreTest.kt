@@ -16,6 +16,9 @@ import com.example.fangbianjizhang.data.local.db.RoomTransactionRunner
 import com.example.fangbianjizhang.data.local.db.UpgradeSnapshot
 import com.example.fangbianjizhang.data.local.db.entity.*
 import com.example.fangbianjizhang.domain.model.ThemeMode
+import com.example.fangbianjizhang.domain.service.BalanceAdjuster
+import com.example.fangbianjizhang.domain.usecase.recurring.ExecuteRecurringUseCase
+import com.example.fangbianjizhang.domain.usecase.transaction.InsertTransactionUseCase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -124,7 +127,7 @@ class BackupRestoreTest {
 
     private suspend fun rows() = LedgerSnapshot(
         dao.accounts(), dao.categories(), dao.transactions(), dao.budgets(), dao.templates(),
-        preferences = null, exportedAt = 0L
+        preferences = null, exportedAt = 0L, calibrations = dao.calibrations()
     )
 
     private suspend fun newerLedger() {
@@ -147,6 +150,7 @@ class BackupRestoreTest {
             target.insertTemplates(dao.templates())
             target.insertTransactions(dao.transactions())
             target.insertBudgets(dao.budgets())
+            target.insertCalibrations(dao.calibrations())
         } finally {
             old.close()
         }
@@ -350,5 +354,165 @@ class BackupRestoreTest {
         old.getJSONArray("accounts").remove(2)
         backup.writeText(old.toString())
         assertTrue(repo.preview(uri, null).isFailure)
+    }
+
+    private suspend fun calibrateCash(amount: Long) {
+        val accounts = AccountRepositoryImpl(db.accountDao())
+        val cash = checkNotNull(accounts.getActiveByIdOnce(7))
+        accounts.update(cash, cash.copy(balance = amount), "手动对账")
+    }
+
+    private suspend fun seedV4() {
+        seed()
+        calibrateCash(-12345)
+        val calibration = dao.calibrations().single().id
+        val principal = TransactionEntity(id = 30, type = "LOAN_LEND", amount = 5000, accountId = 7,
+            transactionDate = timestamp, createdAt = timestamp, updatedAt = timestamp,
+            counterparty = "甲", calibrationId = calibration)
+        val payment = principal.copy(id = 31, type = "LOAN_BORROW", amount = 3000, loanParentId = 30)
+        dao.insertTransactions(listOf(principal, payment, payment.copy(id = 32, amount = 2000),
+            payment.copy(id = 33, isDeleted = true, deletedAt = timestamp)))
+        repo.exportJson(uri, null).getOrThrow()
+    }
+
+    @Test fun versionFourPreservesAuditAndPartialPaymentsThroughRestoreAndUndo() = runBlocking(Dispatchers.IO) {
+        seedV4()
+        val expected = rows()
+        val root = JSONObject(backup.readText())
+        assertEquals(4, root.getInt("schema_version"))
+        assertEquals(1, root.getJSONObject("counts").getInt("calibrations"))
+        val log = root.getJSONArray("calibrations").getJSONObject(0)
+        assertEquals("手动对账", log.getString("reason"))
+        assertEquals(10000L, log.getLong("before_value"))
+        assertEquals(-12345L, log.getLong("after_value"))
+        val partial = root.getJSONArray("transactions").getJSONObject(5)
+        assertEquals(30L, partial.getLong("loan_parent_id"))
+        assertEquals(log.getLong("id"), partial.getLong("calibration_id"))
+        calibrateCash(0)
+        val later = rows()
+        val plan = repo.preview(uri, null).getOrThrow()
+        assertEquals(1, plan.incoming.calibrations)
+        assertEquals(2, plan.current.calibrations)
+        repo.restore(plan).getOrThrow()
+        assertEquals(expected, rows())
+        val reopened = repository()
+        reopened.restore(reopened.previewPrevious().getOrThrow()).getOrThrow()
+        assertEquals(later, rows())
+    }
+
+    @Test fun restoredOldDuesNeverDebitTheRestoredBalanceButNextDueStillPosts() = runBlocking(Dispatchers.IO) {
+        seed()
+        val plan = repo.preview(uri, null).getOrThrow()
+        assertTrue(plan.warnings.any { "不会自动补扣" in it })
+        repo.restore(plan).getOrThrow()
+        val before = rows()
+        val accounts = AccountRepositoryImpl(db.accountDao())
+        val runner = RoomTransactionRunner(db)
+        val recurring = RecurringRepositoryImpl(db.recurringDao())
+        val insert = InsertTransactionUseCase(TransactionRepositoryImpl(db.transactionDao()), BalanceAdjuster(accounts), runner)
+        val execute = ExecuteRecurringUseCase(recurring, accounts, insert, runner)
+        val cutoff = checkNotNull(recurring.protectedThrough(3))
+        assertEquals(0, execute(cutoff).single().posted)
+        val next = checkNotNull(recurring.find(3)).nextDueDate
+        assertTrue(next > cutoff)
+        assertEquals(before.accounts, dao.accounts())
+        assertEquals(before.transactions, dao.transactions())
+        assertEquals(1, execute(next).single().posted)
+        assertEquals(4_000L, accounts.getByIdOnce(7)!!.balance)
+        assertTrue(execute(next).isEmpty())
+    }
+
+    @Test fun versionThreeKeepsNullDebtAndDeletedRowsWithoutFabricatingHistory() = runBlocking(Dispatchers.IO) {
+        seed()
+        dao.insertAccounts(listOf(fund(11, 0).copy(type = "CREDIT", subType = "CREDIT_CARD"),
+            fund(12, 0).copy(type = "LOAN", subType = "MORTGAGE", totalLoan = 15000)))
+        dao.insertTransactions(listOf(dao.transactions().first().copy(id = 27, isDeleted = true, deletedAt = timestamp)))
+        val original = rows()
+        repo.exportJson(uri, null).getOrThrow()
+        val old = JSONObject(backup.readText()).apply {
+            put("schema_version", 3)
+            remove("calibrations")
+            getJSONObject("counts").remove("calibrations")
+            val transactions = getJSONArray("transactions")
+            for (index in 0 until transactions.length()) {
+                transactions.getJSONObject(index).remove("loan_parent_id")
+                transactions.getJSONObject(index).remove("calibration_id")
+            }
+        }
+        backup.writeText(old.toString())
+        newerLedger()
+        val plan = repo.preview(uri, null).getOrThrow()
+        assertEquals(0, plan.incoming.calibrations)
+        repo.restore(plan).getOrThrow()
+        assertEquals(original, rows())
+        assertTrue(db.transactionDao().getAllActiveList().none { it.id == 27L })
+        assertTrue(db.accountDao().getAllActiveList().none { it.id == 9L })
+        assertNull(dao.accounts().single { it.id == 11L }.usedAmount)
+        assertNull(dao.accounts().single { it.id == 11L }.installmentAmount)
+        assertNull(dao.accounts().single { it.id == 12L }.alreadyPaid)
+    }
+
+    @Test fun calibrationAfterPreviewOrRestorePreventsStaleReplacementEvenWhenBalanceReturns() = runBlocking(Dispatchers.IO) {
+        seed()
+        val stale = repo.preview(uri, null).getOrThrow()
+        calibrateCash(0)
+        calibrateCash(10000)
+        val later = rows()
+        assertTrue(repo.restore(stale).isFailure)
+        assertEquals(later, rows())
+        assertFalse(repo.recoveryState().hasPrevious)
+        repo.restore(repo.preview(uri, null).getOrThrow()).getOrThrow()
+        val undo = repo.previewPrevious().getOrThrow()
+        calibrateCash(123456)
+        val calibrated = rows()
+        assertTrue(repo.restore(undo).isFailure)
+        assertTrue(repository().previewPrevious().exceptionOrNull()?.message.orEmpty().contains("校准"))
+        assertEquals(calibrated, rows())
+    }
+
+    @Test fun invalidCalibrationAndOverpaymentAreRejectedBeforeAnyWrite() = runBlocking(Dispatchers.IO) {
+        seedV4()
+        val source = backup.readText()
+        val before = rows()
+        suspend fun reject(change: (JSONObject) -> Unit) {
+            backup.writeText(JSONObject(source).apply(change).toString())
+            assertTrue(repo.preview(uri, null).isFailure)
+        }
+        reject { it.getJSONArray("calibrations").getJSONObject(0).put("account_id", 999) }
+        reject { it.getJSONArray("calibrations").getJSONObject(0).put("field", "used_amount") }
+        reject { it.getJSONArray("calibrations").getJSONObject(0).put("account_id", 8) }
+        reject { it.getJSONArray("transactions").getJSONObject(5).put("calibration_id", 999) }
+        reject { it.getJSONArray("transactions").getJSONObject(5).put("loan_parent_id", 999) }
+        reject { it.getJSONArray("transactions").getJSONObject(6).put("amount", 2001) }
+        reject { it.getJSONArray("transactions").getJSONObject(4).put("is_deleted", true) }
+        reject { it.getJSONArray("transactions").getJSONObject(5).remove("loan_parent_id") }
+        reject { it.getJSONObject("counts").put("calibrations", 0) }
+        assertEquals(before, rows())
+        assertFalse(repo.recoveryState().hasPrevious)
+    }
+
+    @Test fun versionThreeCannotSilentlyDiscardNewerCalibrationOrPaymentFields() = runBlocking(Dispatchers.IO) {
+        seedV4()
+        val original = rows()
+        val root = JSONObject(backup.readText()).put("schema_version", 3)
+        val payments = root.getJSONArray("transactions")
+        for (i in 0 until payments.length()) {
+            payments.getJSONObject(i).remove("loan_parent_id")
+            payments.getJSONObject(i).remove("calibration_id")
+        }
+        suspend fun reject() {
+            backup.writeText(root.toString())
+            assertTrue(repo.preview(uri, null).isFailure)
+        }
+        reject()
+        root.remove("calibrations")
+        root.getJSONObject("counts").remove("calibrations")
+        val payment = payments.getJSONObject(5)
+        payment.put("loan_parent_id", 30)
+        reject()
+        payment.remove("loan_parent_id")
+        payment.put("calibration_id", 1)
+        reject()
+        assertEquals(original, rows())
     }
 }

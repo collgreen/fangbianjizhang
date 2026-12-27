@@ -15,7 +15,14 @@ enum class AccountSubType {
 
 enum class TransactionType(val label: String) {
     EXPENSE("支出"), INCOME("收入"), TRANSFER("转账"),
-    LOAN_BORROW("借入"), LOAN_LEND("借出")
+    LOAN_BORROW("借入"), LOAN_LEND("借出");
+
+    fun displayLabel(loanParentId: Long?): String = when {
+        loanParentId == null -> label
+        this == LOAN_LEND -> "归还"
+        this == LOAN_BORROW -> "收回"
+        else -> label
+    }
 }
 
 enum class CategoryType { EXPENSE, INCOME }

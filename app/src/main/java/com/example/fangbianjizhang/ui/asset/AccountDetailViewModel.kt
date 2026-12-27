@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.fangbianjizhang.domain.model.Account
 import com.example.fangbianjizhang.domain.model.Transaction
+import com.example.fangbianjizhang.domain.model.Calibration
 import com.example.fangbianjizhang.domain.model.TransactionType
 import com.example.fangbianjizhang.domain.repository.AccountRepository
 import com.example.fangbianjizhang.domain.repository.TransactionRepository
@@ -27,6 +28,7 @@ data class AccountDetailUiState(
     val account: Account? = null,
     val accountNames: Map<Long, String> = emptyMap(),
     val monthGroups: List<AccountMonthGroup> = emptyList(),
+    val calibrations: List<Calibration> = emptyList(),
     val isLoading: Boolean = true
 )
 
@@ -45,12 +47,14 @@ class AccountDetailViewModel @Inject constructor(
     val uiState: StateFlow<AccountDetailUiState> = combine(
         accountRepo.getById(accountId),
         accountRepo.getAllActive(),
-        transactionRepo.getByAccount(accountId)
-    ) { account, accounts, transactions ->
+        transactionRepo.getByAccount(accountId),
+        accountRepo.calibrations(accountId)
+    ) { account, accounts, transactions, history ->
         AccountDetailUiState(
             account = account,
             accountNames = accounts.associate { it.id to it.name },
             monthGroups = groupByMonth(transactions),
+            calibrations = history,
             isLoading = false
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AccountDetailUiState())
@@ -79,26 +83,11 @@ class AccountDetailViewModel @Inject constructor(
     private fun feeIfSource(tx: Transaction): Long =
         if (tx.type == TransactionType.TRANSFER && tx.accountId == accountId) tx.fee else 0
 
-    // 校准均为单字段绝对值写入，避免整行覆盖丢失并发变更
-    fun setBalance(newBalance: Long) {
+    fun calibrate(expected: Account, next: Account, reason: String) {
         viewModelScope.launch {
-            runCatching { accountRepo.setBalanceValue(accountId, newBalance) }
-                .onFailure { _message.value = "修改失败: ${it.message ?: "未知错误"}" }
-        }
-    }
-
-    fun setUsedAmount(newUsed: Long) {
-        viewModelScope.launch {
-            runCatching { accountRepo.setUsedAmountValue(accountId, newUsed) }
-                .onFailure { _message.value = "修改失败: ${it.message ?: "未知错误"}" }
-        }
-    }
-
-    /** 修改贷款“剩余待还”：换算为已还金额写入（剩余 = 总贷款 - 已还） */
-    fun setLoanRemaining(totalLoan: Long, remaining: Long) {
-        viewModelScope.launch {
-            runCatching { accountRepo.setAlreadyPaidValue(accountId, totalLoan - remaining) }
-                .onFailure { _message.value = "修改失败: ${it.message ?: "未知错误"}" }
+            runCatching { accountRepo.update(expected, next, reason) }
+                .onSuccess { _message.value = "校准已保存" }
+                .onFailure { _message.value = it.message ?: "校准失败，请重试" }
         }
     }
 

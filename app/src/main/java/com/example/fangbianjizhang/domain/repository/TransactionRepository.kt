@@ -18,7 +18,10 @@ interface TransactionRepository {
     fun getById(id: Long): Flow<Transaction?>
     /** 一次性读取（可在事务内安全使用） */
     suspend fun getByIdOnce(id: Long): Transaction?
-    suspend fun insert(transaction: Transaction)
+    fun loans(): Flow<List<Transaction>>
+    suspend fun paid(id: Long): Long
+    suspend fun calibrationId(source: Long, target: Long?): Long
+    suspend fun insert(transaction: Transaction): Long
     suspend fun update(transaction: Transaction)
     /** 仅首次删除有效流水返回 true；调用方据此在同一事务内冲销。 */
     suspend fun softDelete(id: Long): Boolean

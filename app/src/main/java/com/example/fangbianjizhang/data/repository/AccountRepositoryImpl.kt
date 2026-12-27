@@ -5,6 +5,7 @@ import com.example.fangbianjizhang.data.mapper.toDomain
 import com.example.fangbianjizhang.data.mapper.toEntity
 import com.example.fangbianjizhang.domain.model.Account
 import com.example.fangbianjizhang.domain.model.AccountType
+import com.example.fangbianjizhang.domain.model.Calibration
 import com.example.fangbianjizhang.domain.repository.AccountRepository
 import com.example.fangbianjizhang.domain.repository.NetAsset
 import kotlinx.coroutines.flow.Flow
@@ -34,8 +35,12 @@ class AccountRepositoryImpl @Inject constructor(
     override suspend fun insert(account: Account): Long =
         dao.insert(account.toEntity())
 
-    override suspend fun update(account: Account) =
-        dao.update(account.toEntity())
+    override suspend fun update(expected: Account, account: Account, reason: String?) =
+        dao.edit(expected, account, reason)
+
+    override fun calibrations(id: Long): Flow<List<Calibration>> = dao.calibrations(id).map { rows ->
+        rows.map { Calibration(it.field, it.before, it.after, it.changedAt, it.reason) }
+    }
 
     override suspend fun softDelete(id: Long) =
         dao.softDelete(id, System.currentTimeMillis())
@@ -51,15 +56,6 @@ class AccountRepositoryImpl @Inject constructor(
 
     override suspend fun updateAlreadyPaid(id: Long, delta: Long) =
         dao.updateAlreadyPaid(id, delta, System.currentTimeMillis())
-
-    override suspend fun setBalanceValue(id: Long, value: Long) =
-        dao.setBalance(id, value, System.currentTimeMillis())
-
-    override suspend fun setUsedAmountValue(id: Long, value: Long) =
-        dao.setUsedAmount(id, value, System.currentTimeMillis())
-
-    override suspend fun setAlreadyPaidValue(id: Long, value: Long) =
-        dao.setAlreadyPaid(id, value, System.currentTimeMillis())
 
     override fun getNetAsset(): Flow<NetAsset> =
         combine(
