@@ -77,11 +77,11 @@ interface TransactionDao {
     """)
     fun getByAccount(accountId: Long): Flow<List<TransactionWithCategory>>
 
-    @Query("SELECT * FROM transactions WHERE id = :id")
+    @Query("SELECT * FROM transactions WHERE id = :id AND is_deleted = 0")
     fun getById(id: Long): Flow<TransactionEntity?>
 
     /** 一次性读取（可在事务内安全使用） */
-    @Query("SELECT * FROM transactions WHERE id = :id")
+    @Query("SELECT * FROM transactions WHERE id = :id AND is_deleted = 0")
     suspend fun getByIdOnce(id: Long): TransactionEntity?
 
     @Insert
@@ -90,8 +90,8 @@ interface TransactionDao {
     @Update
     suspend fun update(entity: TransactionEntity)
 
-    @Query("UPDATE transactions SET is_deleted = 1, deleted_at = :now WHERE id = :id")
-    suspend fun softDelete(id: Long, now: Long)
+    @Query("UPDATE transactions SET is_deleted = 1, deleted_at = :now WHERE id = :id AND is_deleted = 0")
+    suspend fun softDelete(id: Long, now: Long): Int
 
     /** 按一级分类统计；未选分类的交易归入"未分类"（id = -1），保证分项之和 = 总额 */
     @Query("""

@@ -7,6 +7,8 @@ import com.example.fangbianjizhang.data.local.datastore.PreferencesManager
 import com.example.fangbianjizhang.domain.model.BudgetMode
 import com.example.fangbianjizhang.domain.model.ThemeMode
 import com.example.fangbianjizhang.domain.repository.BackupRepository
+import com.example.fangbianjizhang.domain.repository.RecoveryState
+import com.example.fangbianjizhang.domain.repository.RestorePlan
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -18,6 +20,13 @@ data class SettingsUiState(
     val monthStartDay: Int = 1,
     val autoCheckUpdate: Boolean = true,
     val budgetMode: BudgetMode = BudgetMode.NONE
+)
+
+data class BackupUiState(
+    val preview: RestorePlan? = null,
+    val recovery: RecoveryState = RecoveryState(),
+    val busy: String? = null,
+    val message: String? = null
 )
 
 @HiltViewModel
@@ -41,48 +50,66 @@ class SettingsViewModel @Inject constructor(
     fun setMonthStartDay(day: Int) = viewModelScope.launch { prefs.setMonthStartDay(day) }
     fun setAutoCheckUpdate(enabled: Boolean) = viewModelScope.launch { prefs.setAutoCheckUpdate(enabled) }
 
-    fun exportJson(uri: Uri, onDone: (String) -> Unit) {
+    private val _backup = MutableStateFlow(BackupUiState())
+    val backup = _backup.asStateFlow()
+
+    init {
         viewModelScope.launch {
-            backupRepo.exportJson(uri, null).fold(
-                onSuccess = { onDone("导出成功") },
-                onFailure = { onDone("导出失败: ${it.message ?: "未知错误"}") }
-            )
+            val state = backupRepo.recoveryState()
+            _backup.update { it.copy(recovery = state) }
         }
     }
 
-    private val _importConflict = MutableStateFlow<Pair<Uri, List<String>>?>(null)
-    val importConflict: StateFlow<Pair<Uri, List<String>>?> = _importConflict.asStateFlow()
-
-    fun importJson(uri: Uri, onDone: (String) -> Unit) {
+    private fun runBackup(progress: String, action: suspend () -> Result<BackupUiState>) {
+        if (_backup.value.busy != null) return
+        _backup.update { it.copy(busy = progress, preview = null, message = null) }
         viewModelScope.launch {
-            backupRepo.checkImportConflicts(uri, null).fold(
-                onSuccess = { conflict ->
-                    if (conflict.duplicateAccountNames.isNotEmpty()) {
-                        _importConflict.value = uri to conflict.duplicateAccountNames
-                    } else {
-                        doImport(uri, false, onDone)
-                    }
-                },
-                onFailure = { onDone("导入失败: ${it.message}") }
-            )
+            _backup.value = action().getOrElse { error ->
+                BackupUiState(recovery = backupRepo.recoveryState(), message = error.message ?: "操作失败，请重试")
+            }
         }
     }
 
-    fun confirmOverwrite(onDone: (String) -> Unit) {
-        val (uri, _) = _importConflict.value ?: return
-        _importConflict.value = null
-        viewModelScope.launch { doImport(uri, true, onDone) }
+    fun exportJson(uri: Uri) = runBackup("正在导出账本…") {
+        backupRepo.exportJson(uri, null).map { BackupUiState(recovery = backup.value.recovery, message = "账本已导出") }
     }
 
-    fun cancelImport() { _importConflict.value = null }
+    fun exportCsv(uri: Uri) = runBackup("正在导出流水…") {
+        backupRepo.exportCsv(uri, Long.MIN_VALUE, Long.MAX_VALUE).map {
+            BackupUiState(recovery = backup.value.recovery, message = "流水已导出。换机或恢复账本请使用 JSON 备份。")
+        }
+    }
 
-    private suspend fun doImport(uri: Uri, overwrite: Boolean, onDone: (String) -> Unit) {
-        backupRepo.importJson(uri, null, overwrite).fold(
-            onSuccess = { s ->
-                val skipped = if (s.skippedCount > 0) ", 跳过${s.skippedCount}条重复/无效记录" else ""
-                onDone("导入成功: ${s.accountCount}账户, ${s.categoryCount}分类, ${s.transactionCount}笔交易, ${s.budgetCount}预算, ${s.recurringCount}定期扣款$skipped")
-            },
-            onFailure = { onDone("导入失败: ${it.message}") }
-        )
+    fun preview(uri: Uri? = null) = runBackup("正在核对备份…") {
+        val result = if (uri == null) backupRepo.previewPrevious() else backupRepo.preview(uri, null)
+        result.map { BackupUiState(preview = it, recovery = backup.value.recovery) }
+    }
+
+    fun previewUpgradeSnapshot() = runBackup("正在核对升级前快照…") {
+        backupRepo.previewUpgradeSnapshot().map { BackupUiState(preview = it, recovery = backup.value.recovery) }
+    }
+
+    fun dismissBackup() {
+        _backup.update { it.copy(preview = null, message = null) }
+    }
+
+    fun confirmRestore() {
+        val plan = backup.value.preview ?: return
+        runBackup("正在保留原账本并恢复…") {
+            backupRepo.restore(plan).map { state ->
+                val message = if (state.preferencesPending) {
+                    "账本已恢复，但设置未能应用。请点“重试恢复设置”，无需重新恢复账本。"
+                } else {
+                    "账本已恢复。如需撤销，请点“恢复上一次的账本”。"
+                }
+                BackupUiState(recovery = state, message = message)
+            }
+        }
+    }
+
+    fun retryPreferences() = runBackup("正在恢复设置…") {
+        backupRepo.retryPreferences().map {
+            BackupUiState(recovery = backupRepo.recoveryState(), message = "设置已恢复")
+        }
     }
 }

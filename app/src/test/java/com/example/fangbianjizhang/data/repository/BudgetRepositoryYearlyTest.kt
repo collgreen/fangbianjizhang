@@ -1,39 +1,12 @@
 package com.example.fangbianjizhang.data.repository
 
-import com.example.fangbianjizhang.data.local.db.dao.BudgetDao
 import com.example.fangbianjizhang.data.local.db.entity.BudgetEntity
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.runBlocking
+import com.example.fangbianjizhang.domain.model.BudgetMode
+import java.time.YearMonth
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/**
- * 年度预算 = 当年 12 个月生效月预算之和（跨月继承口径与 DAO effective 查询一致）。
- * 月预算全年未变时应等于 月预算 × 12；年中调整则逐月累加。
- */
 class BudgetRepositoryYearlyTest {
-
-    private class FakeBudgetDao(private val rows: List<BudgetEntity>) : BudgetDao {
-        override fun observeAll(): Flow<List<BudgetEntity>> = flowOf(rows)
-
-        override fun getByYearMonth(yearMonth: String) = unsupported()
-        override fun getTotalBudget(yearMonth: String) = unsupported()
-        override fun getCategoryBudgetSum(yearMonth: String) = unsupported()
-        override suspend fun getAllList() = unsupported()
-        override suspend fun insert(entity: BudgetEntity) = unsupported()
-        override suspend fun updateTotalBudget(yearMonth: String, amount: Long, now: Long) = unsupported()
-        override suspend fun updateCategoryBudget(yearMonth: String, categoryId: Long, amount: Long, now: Long) = unsupported()
-        override suspend fun clearByYearMonth(yearMonth: String) = unsupported()
-        override fun getEffectiveTotalBudget(yearMonth: String) = unsupported()
-        override fun getEffectiveCategoryBudgetSum(yearMonth: String) = unsupported()
-        override fun getEffectiveByYearMonth(yearMonth: String) = unsupported()
-
-        private fun unsupported(): Nothing =
-            throw UnsupportedOperationException("not used in this test")
-    }
-
     private fun total(yearMonth: String, amount: Long) = BudgetEntity(
         categoryId = null, amount = amount, yearMonth = yearMonth, createdAt = 1, updatedAt = 1
     )
@@ -42,8 +15,33 @@ class BudgetRepositoryYearlyTest {
         categoryId = categoryId, amount = amount, yearMonth = yearMonth, createdAt = 1, updatedAt = 1
     )
 
-    private fun yearly(rows: List<BudgetEntity>, year: Int): Long = runBlocking {
-        BudgetRepositoryImpl(FakeBudgetDao(rows)).getEffectiveYearlyBudget(year).first()
+    private fun yearly(rows: List<BudgetEntity>, year: Int): Long = rows.toHistory().yearly(year)
+
+    @Test
+    fun `mode is historical and disabling stops inheritance until reenabled`() {
+        val history = listOf(
+            category("2026-02", 1, 200_00),
+            total("2026-01", 1000_00),
+            category("2026-02", 2, 300_00),
+            total("2026-03", 0),
+            total("2026-04", 800_00)
+        ).toHistory()
+        fun month(m: Int) = history.at(YearMonth.of(2026, m))
+        assertEquals(BudgetMode.TOTAL, month(1).mode)
+        assertEquals(BudgetMode.PER_CATEGORY, month(2).mode)
+        assertEquals(mapOf(1L to 200_00L, 2L to 300_00L), month(2).categories)
+        assertEquals(BudgetMode.NONE, month(3).mode)
+        assertEquals(1500_00L, (1..3).sumOf { month(it).total })
+        assertEquals(1500_00L + 9 * 800_00L, history.yearly(2026))
+    }
+
+    @Test
+    fun `an explicit stop survives a year boundary and an inherited month has no row`() {
+        val history = listOf(total("2025-11", 500_00), total("2025-12", 0), total("2026-03", 50_00)).toHistory()
+        assertEquals(true, history.hasEntry(YearMonth.of(2025, 12)))
+        assertEquals(false, history.hasEntry(YearMonth.of(2026, 1)))
+        assertEquals(BudgetMode.NONE, history.at(YearMonth.of(2026, 2)).mode)
+        assertEquals(10 * 50_00L, history.yearly(2026))
     }
 
     @Test

@@ -24,8 +24,8 @@ private val pieColors = listOf(
 @Composable
 fun PieChart(
     slices: List<Float>,
-    labels: List<String> = emptyList(),
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    labels: List<String> = emptyList()
 ) {
     if (slices.isEmpty()) return
     val total = slices.sum()

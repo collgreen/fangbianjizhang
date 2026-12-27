@@ -1,5 +1,8 @@
 package com.example.fangbianjizhang.ui.settings
 
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,6 +19,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.fangbianjizhang.domain.model.Frequency
 import com.example.fangbianjizhang.domain.model.RecurringTemplate
+import com.example.fangbianjizhang.domain.usecase.recurring.RecurringSchedule
 import com.example.fangbianjizhang.util.AmountFormatter
 import com.example.fangbianjizhang.util.DateUtils
 
@@ -28,6 +32,7 @@ fun RecurringManageScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     var showAddDialog by remember { mutableStateOf(false) }
+    var resume by remember { mutableStateOf<Pair<RecurringTemplate, RecurringSchedule.ResumePlan>?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
 
     LaunchedEffect(message) {
@@ -71,14 +76,49 @@ fun RecurringManageScreen(
                     RecurringItem(
                         template = template,
                         accountName = { id ->
-                            state.accounts.firstOrNull { it.id == id }?.name ?: ""
+                            state.accounts.firstOrNull { it.id == id }?.name ?: "已删除账户"
                         },
-                        onToggle = { viewModel.toggleEnabled(template.id, it) },
+                        onToggle = { enabled ->
+                            if (enabled) {
+                                val plan = RecurringSchedule.resume(template, System.currentTimeMillis())
+                                if (plan.missed.isEmpty()) viewModel.toggleEnabled(template, true, plan)
+                                else resume = template to plan
+                            } else viewModel.toggleEnabled(template, false)
+                        },
                         onDelete = { viewModel.delete(template.id) }
                     )
                 }
             }
         }
+    }
+
+    resume?.let { (template, plan) ->
+        var backfill by remember(template) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { resume = null },
+            title = { Text("恢复「${template.name}」") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("从 ${DateUtils.toLocalDate(plan.next)} 起继续，默认跳过暂停期间的扣款。")
+                    if (plan.tooMany) {
+                        Text("暂停超过 36 期，如有需要请手动补记。")
+                    } else {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = backfill, onCheckedChange = { backfill = it })
+                            Text("下次执行时补记 ${plan.missed.size} 笔，共 ${AmountFormatter.toDisplayWithSymbol(template.amount * plan.missed.size)}")
+                        }
+                        Text(plan.missed.joinToString("、") { DateUtils.toLocalDate(it).toString() })
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    viewModel.toggleEnabled(template, true, plan, backfill)
+                    resume = null
+                }) { Text(if (backfill) "恢复并补记" else "跳过并恢复") }
+            },
+            dismissButton = { TextButton(onClick = { resume = null }) { Text("取消") } }
+        )
     }
 
     if (showAddDialog) {
@@ -116,7 +156,7 @@ private fun RecurringItem(
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text(
-                    "下次执行: ${DateUtils.formatDay(template.nextDueDate)}",
+                    if (template.isEnabled) "下次执行: ${DateUtils.formatDay(template.nextDueDate)}" else "已暂停",
                     style = MaterialTheme.typography.bodySmall
                 )
             }
@@ -144,14 +184,14 @@ private fun AddRecurringDialog(
     var amount by remember { mutableStateOf("") }
     var frequency by remember { mutableStateOf(Frequency.MONTHLY) }
     var dayValue by remember { mutableStateOf("1") }
-    var srcIndex by remember { mutableIntStateOf(0) }
-    var tgtIndex by remember { mutableIntStateOf(if (accounts.size > 1) 1 else 0) }
+    var srcIndex by remember(accounts) { mutableIntStateOf(0) }
+    var tgtIndex by remember(accounts) { mutableIntStateOf(if (accounts.size > 1) 1 else 0) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("添加定期扣款") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
                     value = name, onValueChange = { name = it },
                     label = { Text("名称") }, singleLine = true,
@@ -166,7 +206,7 @@ private fun AddRecurringDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 Text("频率", style = MaterialTheme.typography.bodySmall)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     Frequency.entries.forEach { f ->
                         FilterChip(
                             selected = frequency == f,
@@ -223,7 +263,7 @@ private fun AccountPicker(
     onSelect: (Int) -> Unit
 ) {
     Text(label, style = MaterialTheme.typography.bodySmall)
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         accounts.forEachIndexed { i, (_, name) ->
             FilterChip(
                 selected = i == selectedIndex,

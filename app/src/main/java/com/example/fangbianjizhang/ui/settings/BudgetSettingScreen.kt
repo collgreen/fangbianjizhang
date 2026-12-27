@@ -9,6 +9,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -16,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.fangbianjizhang.domain.model.BudgetMode
+import com.example.fangbianjizhang.util.AmountFormatter
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -25,6 +27,19 @@ fun BudgetSettingScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    var confirmChange by remember { mutableStateOf(false) }
+    val effectiveMode = if (state.inherit) state.previousBudget.mode else state.mode
+    if (confirmChange) {
+        AlertDialog(
+            onDismissRequest = { confirmChange = false },
+            title = { Text("更改本月预算？") },
+            text = { Text("将替换本月的预算设置，后续月份会沿用新设置。之前月份不受影响。") },
+            confirmButton = {
+                TextButton(onClick = { confirmChange = false; viewModel.save() }) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { confirmChange = false }) { Text("取消") } }
+        )
+    }
 
     LaunchedEffect(state.saved) {
         if (state.saved) onBack()
@@ -47,17 +62,31 @@ fun BudgetSettingScreen(
                     }
                 },
                 actions = {
-                    TextButton(onClick = { viewModel.save() }) { Text("保存") }
+                    TextButton(
+                        enabled = !state.loading && !state.saving,
+                        onClick = {
+                            if (state.initialMode != BudgetMode.NONE && effectiveMode != state.initialMode) {
+                                confirmChange = true
+                            } else viewModel.save()
+                        }
+                    ) { Text("保存") }
                 }
             )
         }
     ) { padding ->
+        if (state.loading || state.saving) {
+            Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            return@Scaffold
+        }
         LazyColumn(
             modifier = Modifier.padding(padding),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item { ModeSelector(state.mode) { viewModel.setMode(it) } }
+            item { ModeSelector(state, viewModel::setMode, viewModel::setInherit) }
+            if (state.inherit) return@LazyColumn
 
             if (state.mode != BudgetMode.NONE) {
                 item { PeriodToggle(state.inputYearly) { viewModel.setInputYearly(it) } }
@@ -116,7 +145,7 @@ private fun PeriodToggle(inputYearly: Boolean, onSelect: (Boolean) -> Unit) {
         }
         Spacer(Modifier.height(4.dp))
         Text(
-            "月预算与年预算联动：改一边另一边自动换算（年 = 月 × 12）",
+            "按年输入时换算为每月金额，从本月生效。年度预算合计按各月实际设置计算。",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -124,19 +153,30 @@ private fun PeriodToggle(inputYearly: Boolean, onSelect: (Boolean) -> Unit) {
 }
 
 @Composable
-private fun ModeSelector(current: BudgetMode, onSelect: (BudgetMode) -> Unit) {
+private fun ModeSelector(
+    state: BudgetSettingUiState,
+    onSelect: (BudgetMode) -> Unit,
+    onInherit: () -> Unit
+) {
     Column {
-        Text("预算模式", style = MaterialTheme.typography.titleSmall)
+        Text("${state.month.year}年${state.month.monthValue}月预算", style = MaterialTheme.typography.titleSmall)
+        val previous = state.previousBudget
+        val label = if (previous.mode == BudgetMode.NONE) "未设置预算"
+        else "${previous.mode.displayName()} ${AmountFormatter.toDisplayWithSymbol(previous.total)}"
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(selected = state.inherit, onClick = onInherit)
+            Text("承接上月（$label）", Modifier.padding(start = 4.dp))
+        }
         Spacer(Modifier.height(8.dp))
         BudgetMode.entries.forEach { mode ->
-            Row(Modifier.fillMaxWidth()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 RadioButton(
-                    selected = mode == current,
+                    selected = !state.inherit && mode == state.mode,
                     onClick = { onSelect(mode) }
                 )
                 Text(
                     text = mode.displayName(),
-                    modifier = Modifier.padding(start = 4.dp, top = 12.dp)
+                    modifier = Modifier.padding(start = 4.dp)
                 )
             }
         }
@@ -144,7 +184,7 @@ private fun ModeSelector(current: BudgetMode, onSelect: (BudgetMode) -> Unit) {
 }
 
 private fun BudgetMode.displayName() = when (this) {
-    BudgetMode.NONE -> "不设预算"
+    BudgetMode.NONE -> "从本月停用"
     BudgetMode.TOTAL -> "总额预算"
     BudgetMode.PER_CATEGORY -> "分类预算"
 }

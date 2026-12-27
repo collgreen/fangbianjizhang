@@ -24,11 +24,20 @@ interface RecurringDao {
     @Update
     suspend fun update(entity: RecurringEntity)
 
-    @Query("UPDATE recurring_templates SET is_enabled = :enabled, updated_at = :now WHERE id = :id")
-    suspend fun setEnabled(id: Long, enabled: Boolean, now: Long)
+    @Query("SELECT * FROM recurring_templates WHERE id = :id AND is_deleted = 0")
+    suspend fun find(id: Long): RecurringEntity?
 
-    @Query("UPDATE recurring_templates SET next_due_date = :nextDate, last_executed_at = :now, updated_at = :now WHERE id = :id")
-    suspend fun updateNextDueDate(id: Long, nextDate: Long, now: Long)
+    @Query("""UPDATE recurring_templates SET is_enabled = :enabled, updated_at = :now,
+        next_due_date = COALESCE(:resumeDate, next_due_date)
+        WHERE id = :id AND is_deleted = 0 AND is_enabled != :enabled""")
+    suspend fun setEnabled(id: Long, enabled: Boolean, resumeDate: Long?, now: Long)
+
+    @Query("""UPDATE recurring_templates SET next_due_date = :nextDate, last_executed_at = :now, updated_at = :now
+        WHERE id = :id AND is_enabled = 1 AND is_deleted = 0 AND next_due_date = :expected""")
+    suspend fun advance(id: Long, expected: Long, nextDate: Long, now: Long): Int
+
+    @Query("SELECT EXISTS(SELECT 1 FROM transactions WHERE recurring_id = :id AND transaction_date = :due)")
+    suspend fun hasOccurrence(id: Long, due: Long): Boolean
 
     @Query("UPDATE recurring_templates SET is_deleted = 1, updated_at = :now WHERE id = :id")
     suspend fun softDelete(id: Long, now: Long)

@@ -5,6 +5,7 @@ import com.example.fangbianjizhang.domain.model.AccountType
 import com.example.fangbianjizhang.domain.model.Transaction
 import com.example.fangbianjizhang.domain.model.TransactionType
 import com.example.fangbianjizhang.domain.repository.AccountRepository
+import com.example.fangbianjizhang.util.AmountFormatter
 import javax.inject.Inject
 
 /**
@@ -25,70 +26,80 @@ class BalanceAdjuster @Inject constructor(
 
     /** 应用一笔交易对账户的影响。仅 TRANSFER→信用账户 返回拆分结果，其余返回 null。 */
     suspend fun apply(t: Transaction): RepaymentSplit? {
-        val account = accountRepo.getByIdOnce(t.accountId)
-        var split: RepaymentSplit? = null
+        require(t.amount > 0 && t.fee >= 0) { "金额需大于 0，手续费不能为负数" }
+        val account = requireNotNull(accountRepo.getActiveByIdOnce(t.accountId)) { "来源账户不存在或已删除" }
+        require(TransactionRules.canUseSource(t.type, account.type)) { "该账户不支持${t.type.label}" }
+        if (t.type != TransactionType.TRANSFER) {
+            require(t.targetAccountId == null && t.fee == 0L) { "仅转账支持目标账户和手续费" }
+        }
         when (t.type) {
-            TransactionType.EXPENSE -> when (account?.type) {
+            TransactionType.EXPENSE -> when (account.type) {
                 AccountType.CREDIT -> accountRepo.updateUsedAmount(t.accountId, t.amount)
                 else -> accountRepo.updateBalance(t.accountId, -t.amount)
             }
-            TransactionType.INCOME -> when (account?.type) {
+            TransactionType.INCOME -> when (account.type) {
                 AccountType.CREDIT -> accountRepo.updateUsedAmount(t.accountId, -t.amount)
-                AccountType.LOAN -> accountRepo.updateAlreadyPaid(t.accountId, t.amount)
+                AccountType.LOAN -> {
+                    checkLoanPayment(account, t.amount)
+                    accountRepo.updateAlreadyPaid(t.accountId, t.amount)
+                }
                 else -> accountRepo.updateBalance(t.accountId, t.amount)
             }
             TransactionType.TRANSFER -> {
-                // 转出方：信用账户转出（取现）计入欠款，其余账户扣余额
-                when (account?.type) {
-                    AccountType.CREDIT -> accountRepo.updateUsedAmount(t.accountId, t.amount + t.fee)
-                    else -> accountRepo.updateBalance(t.accountId, -t.amount - t.fee)
-                }
-                t.targetAccountId?.let { targetId ->
-                    val target = accountRepo.getByIdOnce(targetId)
-                    when (target?.type) {
-                        AccountType.CREDIT -> split = applyCreditRepayment(target, t.amount)
-                        AccountType.LOAN -> accountRepo.updateAlreadyPaid(targetId, t.amount)
-                        else -> accountRepo.updateBalance(targetId, t.amount)
+                val targetId = requireNotNull(t.targetAccountId) { "请选择转入账户" }
+                require(targetId != t.accountId) { "转出和转入账户不能相同" }
+                val target = requireNotNull(accountRepo.getActiveByIdOnce(targetId)) { "转入账户不存在或已删除" }
+                val debit = Math.addExact(t.amount, t.fee)
+                // 同一事务中按最新欠款验证两端；超还时不触碰任何账户。
+                val split = if (target.type == AccountType.CREDIT) creditSplit(target, t.amount) else null
+                if (target.type == AccountType.LOAN) checkLoanPayment(target, t.amount)
+                if (account.type == AccountType.CREDIT) accountRepo.updateUsedAmount(t.accountId, debit)
+                else accountRepo.updateBalance(t.accountId, -debit)
+                when {
+                    split != null -> {
+                        if (split.usedPart > 0) accountRepo.updateUsedAmount(targetId, -split.usedPart)
+                        if (split.installmentPart > 0) accountRepo.updateInstallmentAmount(targetId, -split.installmentPart)
                     }
+                    target.type == AccountType.LOAN -> accountRepo.updateAlreadyPaid(targetId, t.amount)
+                    else -> accountRepo.updateBalance(targetId, t.amount)
                 }
+                return split
             }
             TransactionType.LOAN_BORROW -> accountRepo.updateBalance(t.accountId, t.amount)
             TransactionType.LOAN_LEND -> accountRepo.updateBalance(t.accountId, -t.amount)
         }
-        return split
+        return null
     }
 
-    /** 精确回退一笔交易的影响；信用还款按持久化的拆分记录还原。 */
+    /** 冲销可访问已停用账户，但不能凭空补齐缺失的账户或还款拆分。 */
     suspend fun reverse(t: Transaction) {
-        val account = accountRepo.getByIdOnce(t.accountId)
+        val account = checkNotNull(accountRepo.getByIdOnce(t.accountId)) { "原账户缺失，请先核对账本" }
         when (t.type) {
-            TransactionType.EXPENSE -> when (account?.type) {
+            TransactionType.EXPENSE -> when (account.type) {
                 AccountType.CREDIT -> accountRepo.updateUsedAmount(t.accountId, -t.amount)
                 else -> accountRepo.updateBalance(t.accountId, t.amount)
             }
-            TransactionType.INCOME -> when (account?.type) {
+            TransactionType.INCOME -> when (account.type) {
                 AccountType.CREDIT -> accountRepo.updateUsedAmount(t.accountId, t.amount)
                 AccountType.LOAN -> accountRepo.updateAlreadyPaid(t.accountId, -t.amount)
                 else -> accountRepo.updateBalance(t.accountId, -t.amount)
             }
             TransactionType.TRANSFER -> {
-                when (account?.type) {
-                    AccountType.CREDIT -> accountRepo.updateUsedAmount(t.accountId, -(t.amount + t.fee))
-                    else -> accountRepo.updateBalance(t.accountId, t.amount + t.fee)
+                val targetId = checkNotNull(t.targetAccountId) { "原转入账户缺失，请先核对账本" }
+                val target = checkNotNull(accountRepo.getByIdOnce(targetId)) { "原转入账户缺失，请先核对账本" }
+                if (target.type == AccountType.CREDIT) {
+                    check(TransactionRules.hasValidSplit(t)) { "原还款的账单与分期金额不明，请先人工核对" }
                 }
-                t.targetAccountId?.let { targetId ->
-                    val target = accountRepo.getByIdOnce(targetId)
-                    when (target?.type) {
-                        AccountType.CREDIT -> {
-                            // v4 之前的旧流水没有拆分记录，退化为全额回退到 used_amount
-                            val usedPart = t.usedPart ?: t.amount
-                            val installmentPart = t.installmentPart ?: 0
-                            if (usedPart != 0L) accountRepo.updateUsedAmount(targetId, usedPart)
-                            if (installmentPart != 0L) accountRepo.updateInstallmentAmount(targetId, installmentPart)
-                        }
-                        AccountType.LOAN -> accountRepo.updateAlreadyPaid(targetId, -t.amount)
-                        else -> accountRepo.updateBalance(targetId, -t.amount)
+                val debit = Math.addExact(t.amount, t.fee)
+                if (account.type == AccountType.CREDIT) accountRepo.updateUsedAmount(t.accountId, -debit)
+                else accountRepo.updateBalance(t.accountId, debit)
+                when (target.type) {
+                    AccountType.CREDIT -> {
+                        if (t.usedPart!! > 0) accountRepo.updateUsedAmount(targetId, t.usedPart)
+                        if (t.installmentPart!! > 0) accountRepo.updateInstallmentAmount(targetId, t.installmentPart)
                     }
+                    AccountType.LOAN -> accountRepo.updateAlreadyPaid(targetId, -t.amount)
+                    else -> accountRepo.updateBalance(targetId, -t.amount)
                 }
             }
             TransactionType.LOAN_BORROW -> accountRepo.updateBalance(t.accountId, -t.amount)
@@ -96,14 +107,32 @@ class BalanceAdjuster @Inject constructor(
         }
     }
 
-    /** 信用卡还款：优先冲次月账单(used_amount)，剩余冲分期(installment_amount)，超出两者的部分忽略 */
-    private suspend fun applyCreditRepayment(target: Account, amount: Long): RepaymentSplit {
-        val used = (target.usedAmount ?: 0).coerceAtLeast(0)
-        val installment = (target.installmentAmount ?: 0).coerceAtLeast(0)
-        val usedPart = minOf(amount, used)
-        val installmentPart = minOf(amount - usedPart, installment)
-        if (usedPart > 0) accountRepo.updateUsedAmount(target.id, -usedPart)
-        if (installmentPart > 0) accountRepo.updateInstallmentAmount(target.id, -installmentPart)
-        return RepaymentSplit(usedPart, installmentPart)
+    /** 信用卡还款：优先冲次月账单(used_amount)，剩余冲分期(installment_amount)，超出总欠款时整笔拒绝 */
+    private fun creditSplit(target: Account, amount: Long): RepaymentSplit {
+        val used = target.usedAmount ?: 0L
+        val installment = target.installmentAmount ?: 0L
+        val remaining = Math.addExact(used, installment).coerceAtLeast(0L)
+        checkPaymentLimit(amount, remaining)
+        val usedPart = minOf(amount, used.coerceAtLeast(0L))
+        return RepaymentSplit(usedPart, amount - usedPart)
+    }
+
+    private fun checkLoanPayment(target: Account, amount: Long) {
+        val remaining = Math.subtractExact(target.totalLoan ?: 0L, target.alreadyPaid ?: 0L)
+        checkPaymentLimit(amount, remaining.coerceAtLeast(0L))
+    }
+
+    private fun checkPaymentLimit(amount: Long, remaining: Long) {
+        require(amount <= remaining) { "超出待还金额，当前最多可还 ${AmountFormatter.toDisplayWithSymbol(remaining)}" }
+    }
+
+    /** 用户核对后只补记历史拆分，不能借此重分已有记录。 */
+    suspend fun confirmSplit(t: Transaction, split: RepaymentSplit): Transaction {
+        val targetId = requireNotNull(t.targetAccountId) { "原转入账户缺失" }
+        require(t.type == TransactionType.TRANSFER && accountRepo.getByIdOnce(targetId)?.type == AccountType.CREDIT &&
+            !TransactionRules.hasValidSplit(t)) { "仅可核对拆分缺失或不一致的旧还款" }
+        val confirmed = t.copy(usedPart = split.usedPart, installmentPart = split.installmentPart)
+        require(TransactionRules.hasValidSplit(confirmed)) { "账单与分期合计必须等于原还款金额" }
+        return confirmed
     }
 }

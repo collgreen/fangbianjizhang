@@ -19,6 +19,7 @@ interface AccountRepository {
     fun getById(id: Long): Flow<Account?>
     /** 一次性读取（可在事务内安全使用） */
     suspend fun getByIdOnce(id: Long): Account?
+    suspend fun getActiveByIdOnce(id: Long): Account?
     suspend fun insert(account: Account): Long
     suspend fun update(account: Account)
     suspend fun softDelete(id: Long)

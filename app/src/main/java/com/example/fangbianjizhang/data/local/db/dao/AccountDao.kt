@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Update
+import androidx.room.Transaction
 import com.example.fangbianjizhang.data.local.db.entity.AccountEntity
 import kotlinx.coroutines.flow.Flow
 
@@ -28,8 +29,18 @@ interface AccountDao {
     @Update
     suspend fun update(entity: AccountEntity)
 
-    @Query("UPDATE accounts SET is_deleted = 1, deleted_at = :now WHERE id = :id")
-    suspend fun softDelete(id: Long, now: Long)
+    @Transaction
+    suspend fun softDelete(id: Long, now: Long) {
+        disableRelatedTemplates(id, now)
+        markDeleted(id, now)
+    }
+
+    @Query("""UPDATE recurring_templates SET is_enabled = 0, updated_at = :now
+        WHERE is_deleted = 0 AND (source_account_id = :id OR target_account_id = :id)""")
+    suspend fun disableRelatedTemplates(id: Long, now: Long)
+
+    @Query("UPDATE accounts SET is_deleted = 1, deleted_at = :now WHERE id = :id AND is_deleted = 0")
+    suspend fun markDeleted(id: Long, now: Long)
 
     @Query("UPDATE accounts SET balance = balance + :delta, updated_at = :now WHERE id = :id")
     suspend fun updateBalance(id: Long, delta: Long, now: Long)
@@ -57,9 +68,6 @@ interface AccountDao {
     @Query("SELECT * FROM accounts WHERE is_deleted = 0")
     suspend fun getAllActiveList(): List<AccountEntity>
 
-    @Query("SELECT * FROM accounts WHERE name = :name AND is_deleted = 0 LIMIT 1")
-    suspend fun getByName(name: String): AccountEntity?
-
     @Query("SELECT COALESCE(SUM(balance), 0) FROM accounts WHERE type = 'FUND' AND is_deleted = 0 AND include_in_total = 1")
     fun getFundTotal(): Flow<Long>
 
@@ -69,6 +77,6 @@ interface AccountDao {
     @Query("SELECT COALESCE(SUM(COALESCE(used_amount, 0) + COALESCE(installment_amount, 0)), 0) FROM accounts WHERE type = 'CREDIT' AND is_deleted = 0")
     fun getCreditUsedTotal(): Flow<Long>
 
-    @Query("SELECT COALESCE(SUM(total_loan - already_paid), 0) FROM accounts WHERE type = 'LOAN' AND is_deleted = 0")
+    @Query("SELECT COALESCE(SUM(COALESCE(total_loan, 0) - COALESCE(already_paid, 0)), 0) FROM accounts WHERE type = 'LOAN' AND is_deleted = 0")
     fun getLoanRemainingTotal(): Flow<Long>
 }

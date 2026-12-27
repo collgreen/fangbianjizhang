@@ -104,7 +104,7 @@ fun AccountManageScreen(
         AlertDialog(
             onDismissRequest = { deletingId = null },
             title = { Text("确认删除") },
-            text = { Text("删除后账户数据将不可恢复，确定删除吗？") },
+            text = { Text("删除后将保留历史流水，并停用与此账户关联的定期扣款。确定删除吗？") },
             confirmButton = {
                 TextButton(onClick = { viewModel.deleteAccount(id); deletingId = null }) { Text("删除") }
             },

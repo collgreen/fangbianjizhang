@@ -1,6 +1,7 @@
 package com.example.fangbianjizhang.data.local.db
 
 import androidx.room.Database
+import com.example.fangbianjizhang.data.local.db.dao.BackupDao
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -27,6 +28,7 @@ import com.example.fangbianjizhang.data.local.db.entity.TransactionEntity
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
+    abstract fun backupDao(): BackupDao
     abstract fun accountDao(): AccountDao
     abstract fun transactionDao(): TransactionDao
     abstract fun categoryDao(): CategoryDao
@@ -59,10 +61,8 @@ abstract class AppDatabase : RoomDatabase() {
                 // 信用卡还款拆分记录，用于删除/编辑时精确回退
                 db.execSQL("ALTER TABLE transactions ADD COLUMN used_part INTEGER DEFAULT NULL")
                 db.execSQL("ALTER TABLE transactions ADD COLUMN installment_part INTEGER DEFAULT NULL")
-                // 归一化 NULL 负债字段，防止 "NULL + delta = NULL" 静默丢失记账
-                db.execSQL("UPDATE accounts SET used_amount = COALESCE(used_amount, 0) WHERE type = 'CREDIT'")
-                db.execSQL("UPDATE accounts SET installment_amount = COALESCE(installment_amount, 0) WHERE type = 'CREDIT'")
-                db.execSQL("UPDATE accounts SET already_paid = COALESCE(already_paid, 0) WHERE type = 'LOAN'")
+                // 已校准的账户是唯一基准，迁移不得回放流水或写回任何账户金额（包括 NULL）。
+                // 空负债只在查询或后续实际记账的增量表达式中按零处理。
                 // 预算去重（保留最新一条）后建立唯一索引，防止重复行使 SUM 翻倍
                 db.execSQL(
                     """

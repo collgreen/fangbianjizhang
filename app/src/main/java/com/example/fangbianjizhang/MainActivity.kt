@@ -13,9 +13,12 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import com.example.fangbianjizhang.data.local.datastore.PreferencesManager
+import com.example.fangbianjizhang.data.local.db.AppDatabase
 import com.example.fangbianjizhang.domain.model.ThemeMode
+import com.example.fangbianjizhang.ui.LedgerStartup
 import com.example.fangbianjizhang.ui.navigation.AppNavHost
 import com.example.fangbianjizhang.ui.theme.FangbianTheme
+import dagger.Lazy
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 
@@ -24,13 +27,14 @@ class MainActivity : ComponentActivity() {
 
     @Inject lateinit var prefs: PreferencesManager
 
+    @Inject lateinit var database: Lazy<AppDatabase>
+
     private val notificationPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { /* 拒绝则通知静默失效，不阻塞使用 */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        requestNotificationPermissionIfNeeded()
         setContent {
             val themeMode by prefs.theme.collectAsState(initial = ThemeMode.SYSTEM)
             val darkTheme = when (themeMode) {
@@ -39,7 +43,9 @@ class MainActivity : ComponentActivity() {
                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
             }
             FangbianTheme(darkTheme = darkTheme) {
-                AppNavHost()
+                LedgerStartup(database, ::requestNotificationPermissionIfNeeded) {
+                    AppNavHost()
+                }
             }
         }
     }

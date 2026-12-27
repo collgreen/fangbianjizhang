@@ -1,22 +1,16 @@
 package com.example.fangbianjizhang.domain.repository
 
-import com.example.fangbianjizhang.domain.model.Budget
+import com.example.fangbianjizhang.domain.model.BudgetHistory
+import com.example.fangbianjizhang.domain.model.EffectiveBudget
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import java.time.YearMonth
 
 interface BudgetRepository {
-    fun getByYearMonth(yearMonth: String): Flow<List<Budget>>
-    fun getTotalBudget(yearMonth: String): Flow<Budget?>
-    fun getCategoryBudgetSum(yearMonth: String): Flow<Long>
-    suspend fun setTotalBudget(yearMonth: String, amount: Long)
-    suspend fun setCategoryBudget(yearMonth: String, categoryId: Long, amount: Long)
-    suspend fun clearByYearMonth(yearMonth: String)
-    fun getEffectiveTotalBudget(yearMonth: String): Flow<Budget?>
-    fun getEffectiveCategoryBudgetSum(yearMonth: String): Flow<Long>
-    fun getEffectiveByYearMonth(yearMonth: String): Flow<List<Budget>>
+    fun observeHistory(): Flow<BudgetHistory>
 
-    /**
-     * 年度预算（与月度联动）：该年 12 个月生效月预算之和。
-     * 月预算全年未变时等于 月预算 × 12；年中调整过则逐月累加，保持口径准确。
-     */
-    fun getEffectiveYearlyBudget(year: Int): Flow<Long>
+    /** null = 清除本月覆盖并承接上月；NONE = 显式停用。返回实际生效的预算。 */
+    suspend fun save(month: YearMonth, budget: EffectiveBudget?): EffectiveBudget
+
+    fun getEffectiveYearlyBudget(year: Int): Flow<Long> = observeHistory().map { it.yearly(year) }
 }

@@ -8,6 +8,8 @@ import com.example.fangbianjizhang.domain.model.Frequency
 import com.example.fangbianjizhang.domain.model.RecurringTemplate
 import com.example.fangbianjizhang.domain.repository.AccountRepository
 import com.example.fangbianjizhang.domain.repository.RecurringRepository
+import com.example.fangbianjizhang.domain.repository.TransactionRunner
+import com.example.fangbianjizhang.domain.usecase.recurring.RecurringSchedule
 import com.example.fangbianjizhang.util.AmountFormatter
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
@@ -24,6 +26,7 @@ data class RecurringManageUiState(
 @HiltViewModel
 class RecurringManageViewModel @Inject constructor(
     private val recurringRepo: RecurringRepository,
+    private val runner: TransactionRunner,
     private val accountRepo: AccountRepository
 ) : ViewModel() {
 
@@ -41,11 +44,32 @@ class RecurringManageViewModel @Inject constructor(
         _message.value = null
     }
 
-    fun toggleEnabled(id: Long, enabled: Boolean) {
+    fun toggleEnabled(template: RecurringTemplate, enabled: Boolean, plan: RecurringSchedule.ResumePlan? = null,
+                      backfill: Boolean = false) {
         viewModelScope.launch {
-            runCatching { recurringRepo.setEnabled(id, enabled) }
-                .onFailure { _message.value = "操作失败: ${it.message ?: "未知错误"}" }
+            runCatching {
+                runner {
+                    val current = recurringRepo.find(template.id)
+                    require(current == template) { "模板已变更，请重新操作" }
+                    val date = if (enabled) {
+                        checkAccounts(current.sourceAccountId, current.targetAccountId)
+                        val latest = RecurringSchedule.resume(current, System.currentTimeMillis())
+                        require(plan == latest) { "到期日期已变化，请重新确认" }
+                        if (backfill) {
+                            require(!latest.tooMany) { "暂停超过 36 期，请手动补记" }
+                            current.nextDueDate
+                        } else latest.next
+                    } else null
+                    recurringRepo.setEnabled(current.id, enabled, date)
+                }
+            }.onFailure { _message.value = "操作失败: ${it.message}" }
         }
+    }
+
+    private suspend fun checkAccounts(source: Long, target: Long) {
+        val sourceAccount = requireNotNull(accountRepo.getActiveByIdOnce(source)) { "来源账户已失效" }
+        require(sourceAccount.type != AccountType.LOAN) { "贷款账户不能作为来源账户" }
+        requireNotNull(accountRepo.getActiveByIdOnce(target)) { "目标账户已失效" }
     }
 
     fun delete(id: Long) {
@@ -85,20 +109,23 @@ class RecurringManageViewModel @Inject constructor(
 
         viewModelScope.launch {
             runCatching {
-                recurringRepo.insert(
-                    RecurringTemplate(
-                        name = name,
-                        amount = amount!!,
-                        frequency = frequency,
-                        dayOfMonth = if (frequency == Frequency.MONTHLY) dayOfMonth else null,
-                        dayOfWeek = if (frequency == Frequency.WEEKLY) dayOfMonth else null,
-                        intervalDays = if (frequency == Frequency.CUSTOM_DAYS) dayOfMonth else null,
-                        sourceAccountId = sourceAccountId,
-                        targetAccountId = targetAccountId,
-                        // 首次执行日按配置计算，而不是"添加当天立即扣一笔"
-                        nextDueDate = firstDueDate(frequency, dayOfMonth!!)
+                runner {
+                    checkAccounts(sourceAccountId, targetAccountId)
+                    recurringRepo.insert(
+                        RecurringTemplate(
+                            name = name,
+                            amount = amount!!,
+                            frequency = frequency,
+                            dayOfMonth = if (frequency == Frequency.MONTHLY) dayOfMonth else null,
+                            dayOfWeek = if (frequency == Frequency.WEEKLY) dayOfMonth else null,
+                            intervalDays = if (frequency == Frequency.CUSTOM_DAYS) dayOfMonth else null,
+                            sourceAccountId = sourceAccountId,
+                            targetAccountId = targetAccountId,
+                            // 首次执行日按配置计算，而不是"添加当天立即扣一笔"
+                            nextDueDate = firstDueDate(frequency, dayOfMonth!!)
+                        )
                     )
-                )
+                }
             }.onFailure { _message.value = "添加失败: ${it.message ?: "未知错误"}" }
         }
     }

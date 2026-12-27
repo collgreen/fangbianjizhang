@@ -12,11 +12,14 @@ import com.example.fangbianjizhang.domain.model.TransactionType
 import com.example.fangbianjizhang.domain.repository.AccountRepository
 import com.example.fangbianjizhang.domain.repository.CategoryRepository
 import com.example.fangbianjizhang.domain.repository.TransactionRepository
+import com.example.fangbianjizhang.domain.service.BalanceAdjuster
+import com.example.fangbianjizhang.domain.service.TransactionRules
 import com.example.fangbianjizhang.domain.usecase.transaction.DeleteTransactionUseCase
 import com.example.fangbianjizhang.domain.usecase.transaction.InsertTransactionUseCase
 import com.example.fangbianjizhang.domain.usecase.transaction.UpdateTransactionUseCase
 import com.example.fangbianjizhang.util.AmountFormatter
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -29,6 +32,8 @@ data class RecordUiState(
     val subCategoryId: Long? = null,
     val accountId: Long? = null,
     val targetAccountId: Long? = null,
+    val fee: String = "",
+    val dueDate: Long? = null,
     val note: String = "",
     val date: Long = System.currentTimeMillis(),
     val counterparty: String = "",
@@ -37,11 +42,19 @@ data class RecordUiState(
     val accounts: List<Account> = emptyList(),
     val isSaving: Boolean = false,
     val saved: Boolean = false,
-    val isEditMode: Boolean = false,
+    val original: Transaction? = null,
+    val isLoading: Boolean = false,
+    val loadFailed: Boolean = false,
+    val needsSplitReview: Boolean = false,
     val isDeleting: Boolean = false,
     val deleted: Boolean = false,
     val errorMessage: String? = null
-)
+) {
+    val isEditMode get() = original != null
+    val isLoan get() = type == TransactionType.LOAN_BORROW || type == TransactionType.LOAN_LEND
+    val isBusy get() = isLoading || loadFailed || isSaving || isDeleting || saved || deleted
+    val sources get() = accounts.filter { TransactionRules.canUseSource(type, it.type) }
+}
 
 @HiltViewModel
 class RecordViewModel @Inject constructor(
@@ -85,42 +98,36 @@ class RecordViewModel @Inject constructor(
     }
 
     private fun loadTransaction(id: Long) {
+        _state.value = _state.value.copy(isLoading = true)
         viewModelScope.launch {
-            transactionRepo.getById(id).first()?.let { tx ->
+            try {
+                val tx = checkNotNull(transactionRepo.getByIdOnce(id)) { "这笔流水已删除或不存在" }
+                val categoryType = tx.type.categoryType()
+                val parent = if (tx.categoryId != null && categoryType != null) {
+                    categoryRepo.getByType(categoryType).first().find { it.id == tx.categoryId }?.parentId
+                } else null
+                val categoryId = parent ?: tx.categoryId
+                val children = if (categoryType != null && categoryId != null) {
+                    categoryRepo.getChildren(categoryId).first()
+                } else emptyList()
+                val needsReview = tx.type == TransactionType.TRANSFER && tx.targetAccountId != null &&
+                    !TransactionRules.hasValidSplit(tx) &&
+                    accountRepo.getByIdOnce(tx.targetAccountId)?.type == AccountType.CREDIT
                 _state.value = _state.value.copy(
-                    isEditMode = true,
-                    type = tx.type,
-                    amount = AmountFormatter.toDisplay(tx.amount),
-                    categoryId = tx.categoryId,
-                    accountId = tx.accountId,
-                    targetAccountId = tx.targetAccountId,
-                    note = tx.note ?: "",
-                    date = tx.transactionDate,
-                    counterparty = tx.counterparty ?: ""
+                    original = tx, isLoading = false, needsSplitReview = needsReview,
+                    type = tx.type, amount = AmountFormatter.toDisplay(tx.amount),
+                    fee = if (tx.fee == 0L) "" else AmountFormatter.toDisplay(tx.fee),
+                    categoryId = categoryId, subCategoryId = tx.categoryId?.takeIf { parent != null },
+                    subCategories = children, accountId = tx.accountId, targetAccountId = tx.targetAccountId,
+                    note = tx.note.orEmpty(), date = tx.transactionDate,
+                    counterparty = tx.counterparty.orEmpty(), dueDate = tx.dueDate
                 )
                 loadCategories()
-                // 子分类回显：直接查库判断父子关系，不依赖异步收集中的 categories 状态
-                tx.categoryId?.let { catId ->
-                    val catType = when (tx.type) {
-                        TransactionType.EXPENSE -> CategoryType.EXPENSE
-                        TransactionType.INCOME -> CategoryType.INCOME
-                        else -> null
-                    } ?: return@let
-                    val cat = categoryRepo.getByType(catType).first().find { it.id == catId }
-                    if (cat?.parentId != null) {
-                        // catId 是子分类：选中其父分类并加载兄弟子分类
-                        _state.value = _state.value.copy(
-                            categoryId = cat.parentId,
-                            subCategoryId = catId,
-                            subCategories = categoryRepo.getChildren(cat.parentId).first()
-                        )
-                    } else {
-                        // catId 是一级分类：加载其子分类
-                        _state.value = _state.value.copy(
-                            subCategories = categoryRepo.getChildren(catId).first()
-                        )
-                    }
-                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(isLoading = false, loadFailed = true,
+                    errorMessage = e.message ?: "读取流水失败")
             }
         }
     }
@@ -128,32 +135,27 @@ class RecordViewModel @Inject constructor(
     private fun loadAccounts() {
         viewModelScope.launch {
             accountRepo.getAllActive().collect { accounts ->
-                _state.value = _state.value.copy(
-                    accounts = accounts,
-                    accountId = _state.value.accountId ?: defaultAccountId(accounts)
-                )
+                val state = _state.value.copy(accounts = accounts)
+                _state.value = state.copy(accountId = state.accountId ?: state.defaultSource())
             }
         }
     }
 
-    private fun defaultAccountId(accounts: List<Account>): Long? {
-        val target = _state.value.targetAccountId
-        if (_state.value.type == TransactionType.TRANSFER && target != null) {
-            // 还款预填：转出账户默认选资金账户，且不能与转入账户相同；
-            // 没有可用资金账户时不默认（信用/贷款账户不适合作还款来源），由用户显式选择
-            return accounts.firstOrNull { it.id != target && it.type == AccountType.FUND }?.id
-        }
-        return accounts.firstOrNull()?.id
+    private fun RecordUiState.defaultSource(): Long? =
+        if (type == TransactionType.TRANSFER && targetAccountId != null) {
+            sources.firstOrNull { it.id != targetAccountId && it.type == AccountType.FUND }?.id
+        } else sources.firstOrNull()?.id
+
+    private fun TransactionType.categoryType() = when (this) {
+        TransactionType.EXPENSE -> CategoryType.EXPENSE
+        TransactionType.INCOME -> CategoryType.INCOME
+        else -> null
     }
 
     private fun loadCategories() {
         categoriesJob?.cancel()
         categoriesJob = viewModelScope.launch {
-            val catType = when (_state.value.type) {
-                TransactionType.EXPENSE -> CategoryType.EXPENSE
-                TransactionType.INCOME -> CategoryType.INCOME
-                else -> return@launch
-            }
+            val catType = _state.value.type.categoryType() ?: return@launch
             categoryRepo.getTopLevelByType(catType).collect { cats ->
                 _state.value = _state.value.copy(categories = cats)
             }
@@ -161,24 +163,28 @@ class RecordViewModel @Inject constructor(
     }
 
     fun setType(type: TransactionType) {
-        _state.value = _state.value.copy(
-            type = type, categoryId = null,
+        val current = _state.value
+        if (type == current.type) return
+        childrenJob?.cancel()
+        val next = current.copy(
+            type = type, categoryId = null, categories = emptyList(),
             subCategoryId = null, subCategories = emptyList()
         )
+        val selected = next.sources.firstOrNull { it.id == next.accountId }?.id ?: next.defaultSource()
+        _state.value = next.copy(accountId = selected, targetAccountId = next.targetAccountId?.takeUnless { it == selected })
         loadCategories()
     }
 
-    private val operators = setOf('+', '-', '×', '÷')
-
     fun appendDigit(digit: String) {
         val current = _state.value.amount
-        val isOperator = digit.length == 1 && digit[0] in operators
+        if (current.length >= MAX_EXPRESSION_LENGTH) return
+        val isOperator = digit.length == 1 && digit[0] in OPERATORS
 
         if (isOperator) {
             // 空状态不允许输入运算符
             if (current.isEmpty()) return
             // 不允许连续运算符，替换最后一个
-            if (current.last() in operators) {
+            if (current.last() in OPERATORS) {
                 _state.value = _state.value.copy(amount = current.dropLast(1) + digit)
                 return
             }
@@ -189,7 +195,7 @@ class RecordViewModel @Inject constructor(
         }
 
         // 获取当前正在编辑的数字段（最后一个运算符之后的部分）
-        val lastSegment = current.split(*operators.toCharArray()).lastOrNull() ?: ""
+        val lastSegment = current.substring(current.indexOfLast { it in OPERATORS } + 1)
 
         if (digit == ".") {
             // 当前段已有小数点则忽略
@@ -210,80 +216,12 @@ class RecordViewModel @Inject constructor(
     }
 
     fun calculate() {
-        val expr = _state.value.amount
-        if (expr.isBlank()) return
-        // 只有纯数字（无运算符）则不需要计算
-        if (expr.none { it in operators }) return
-        val result = evaluateExpression(expr) ?: return
-        val formatted = if (result % 1.0 == 0.0 && result >= 0 && result <= Long.MAX_VALUE) {
-            result.toLong().toString()
-        } else {
-            String.format("%.2f", result)
-        }
-        _state.value = _state.value.copy(amount = formatted)
-    }
-
-    /**
-     * 解析四则运算表达式，支持 + - × ÷，乘除优先于加减
-     * 例如 "100+50×2" -> 200, "300÷3-20" -> 80
-     */
-    private fun evaluateExpression(expr: String): Double? {
-        // 移除末尾的运算符（用户可能输入 "100+" 就按了 =）
-        val cleaned = expr.trimEnd { it in operators }
-        if (cleaned.isEmpty()) return null
-
-        // 将表达式拆分为 token：数字和运算符
-        val tokens = mutableListOf<String>()
-        val numBuffer = StringBuilder()
-        for (ch in cleaned) {
-            if (ch in operators && numBuffer.isNotEmpty()) {
-                tokens.add(numBuffer.toString())
-                tokens.add(ch.toString())
-                numBuffer.clear()
-            } else {
-                numBuffer.append(ch)
-            }
-        }
-        if (numBuffer.isNotEmpty()) tokens.add(numBuffer.toString())
-
-        if (tokens.isEmpty()) return null
-
-        // 第一遍：先算乘除，合并结果
-        val reduced = mutableListOf<String>()
-        reduced.add(tokens[0])
-        var i = 1
-        while (i < tokens.size - 1) {
-            val op = tokens[i]
-            val next = tokens[i + 1]
-            if (op == "×" || op == "÷") {
-                val left = reduced.removeLast().toDoubleOrNull() ?: return null
-                val right = next.toDoubleOrNull() ?: return null
-                val res = if (op == "×") left * right else {
-                    if (right == 0.0) return null // 除零保护
-                    left / right
-                }
-                reduced.add(res.toString())
-            } else {
-                reduced.add(op)
-                reduced.add(next)
-            }
-            i += 2
-        }
-
-        // 第二遍：算加减
-        var result = reduced[0].toDoubleOrNull() ?: return null
-        i = 1
-        while (i < reduced.size - 1) {
-            val op = reduced[i]
-            val num = reduced[i + 1].toDoubleOrNull() ?: return null
-            result = when (op) {
-                "+" -> result + num
-                "-" -> result - num
-                else -> return null
-            }
-            i += 2
-        }
-        return if (result < 0) 0.0 else result
+        val current = _state.value
+        if (current.amount.none { it in OPERATORS }) return
+        val result = evaluateAmount(current.amount)
+        _state.value = if (result != null && AmountFormatter.parse(result) != null) {
+            current.copy(amount = result)
+        } else current.copy(errorMessage = "计算无效，请检查金额、除数或运算结果")
     }
 
     fun selectCategory(id: Long) {
@@ -301,7 +239,8 @@ class RecordViewModel @Inject constructor(
     }
 
     fun selectAccount(id: Long) {
-        _state.value = _state.value.copy(accountId = id)
+        val s = _state.value
+        _state.value = s.copy(accountId = id, targetAccountId = s.targetAccountId?.takeUnless { it == id })
     }
 
     fun selectTargetAccount(id: Long) {
@@ -320,82 +259,93 @@ class RecordViewModel @Inject constructor(
         _state.value = _state.value.copy(errorMessage = null)
     }
 
-    fun save() {
-        // 防重入：双击"完"键不会记两笔
-        if (_state.value.isSaving || _state.value.saved) return
+    fun setDate(date: Long) {
+        _state.value = _state.value.copy(date = date)
+    }
 
-        // 保存前先计算表达式
+    fun setDueDate(date: Long?) {
+        _state.value = _state.value.copy(dueDate = date)
+    }
+
+    fun setFee(fee: String) {
+        _state.value = _state.value.copy(fee = fee)
+    }
+
+    fun save() {
+        if (_state.value.isBusy) return
         calculate()
         val s = _state.value
-
-        val amountFen = AmountFormatter.parse(s.amount)
-        val error = validate(s, amountFen)
+        val amount = AmountFormatter.parse(s.amount)
+        val transfer = s.type == TransactionType.TRANSFER
+        val fee = if (transfer && s.fee.isNotBlank()) parseMoneyField(s.fee) else 0L
+        val error = when {
+            s.accountId == null -> "请选择账户"
+            s.amount.isBlank() -> "请输入金额"
+            amount == null -> "金额无效，请检查输入"
+            amount <= 0L -> "金额需大于 0"
+            fee == null -> "请输入有效的转账手续费，最多两位小数"
+            transfer && s.targetAccountId == null -> "请选择转入账户"
+            transfer && s.targetAccountId == s.accountId -> "转出和转入账户不能相同"
+            else -> null
+        }
         if (error != null) {
             _state.value = s.copy(errorMessage = error)
             return
         }
-
-        _state.value = s.copy(isSaving = true)
-        viewModelScope.launch {
-            try {
-                val catId = s.subCategoryId ?: s.categoryId
-                val transaction = Transaction(
-                    id = if (s.isEditMode && editTransactionId != null) editTransactionId else 0,
-                    type = s.type,
-                    amount = amountFen!!,
-                    categoryId = catId,
-                    accountId = s.accountId!!,
-                    targetAccountId = if (s.type == TransactionType.TRANSFER) s.targetAccountId else null,
-                    note = s.note.ifBlank { null },
-                    counterparty = s.counterparty.ifBlank { null },
-                    transactionDate = s.date
-                )
-                if (s.isEditMode && editTransactionId != null) {
-                    updateTransaction(transaction)
-                } else {
-                    insertTransaction(transaction)
-                }
-                _state.value = _state.value.copy(isSaving = false, saved = true)
-            } catch (e: Exception) {
-                _state.value = _state.value.copy(
-                    isSaving = false,
-                    errorMessage = "保存失败: ${e.message ?: "未知错误"}"
-                )
-            }
+        val old = s.original
+        val sameType = old?.type == s.type
+        val transaction = Transaction(
+            id = old?.id ?: 0, type = s.type, amount = checkNotNull(amount), fee = checkNotNull(fee),
+            categoryId = s.subCategoryId ?: s.categoryId,
+            accountId = checkNotNull(s.accountId), targetAccountId = s.targetAccountId.takeIf { transfer },
+            note = s.note.ifBlank { null }, transactionDate = s.date,
+            counterparty = if (s.isLoan) s.counterparty.ifBlank { null } else old?.counterparty.takeIf { sameType },
+            dueDate = if (s.isLoan) s.dueDate else old?.dueDate.takeIf { sameType }
+        )
+        write("保存") {
+            if (old != null) updateTransaction(transaction, old) else insertTransaction(transaction)
+            _state.value = _state.value.copy(saved = true)
         }
     }
 
     fun delete() {
-        val id = editTransactionId ?: return
-        val s = _state.value
-        if (s.isDeleting || s.deleted) return
-        _state.value = s.copy(isDeleting = true)
-        viewModelScope.launch {
-            try {
-                deleteTransaction(id)
-                _state.value = _state.value.copy(isDeleting = false, deleted = true)
-            } catch (e: Exception) {
-                _state.value = _state.value.copy(
-                    isDeleting = false,
-                    errorMessage = "删除失败: ${e.message ?: "未知错误"}"
-                )
-            }
+        val old = _state.value.original ?: return
+        write("删除", deleting = true) {
+            deleteTransaction(old.id, old)
+            _state.value = _state.value.copy(deleted = true)
         }
     }
 
-    private fun validate(s: RecordUiState, amountFen: Long?): String? {
-        val sourceAccount = s.accounts.firstOrNull { it.id == s.accountId }
-        return when {
-            s.accountId == null -> "请选择账户"
-            s.amount.isBlank() -> "请输入金额"
-            amountFen == null -> "金额无效，请检查输入"
-            amountFen <= 0L -> "金额需大于 0"
-            s.type == TransactionType.TRANSFER && s.targetAccountId == null -> "请选择转入账户"
-            s.type == TransactionType.TRANSFER && s.targetAccountId == s.accountId ->
-                "转出和转入账户不能相同"
-            s.type == TransactionType.TRANSFER && sourceAccount?.type == AccountType.LOAN ->
-                "贷款账户不能作为转出账户"
-            else -> null
+    fun confirmRepaymentSplit(used: Long, installment: Long) {
+        val old = _state.value.original ?: return
+        write("核对") {
+            val confirmed = updateTransaction.confirmRepaymentSplit(old, BalanceAdjuster.RepaymentSplit(used, installment))
+            _state.value = _state.value.copy(original = confirmed, needsSplitReview = false)
         }
     }
+
+    private fun write(action: String, deleting: Boolean = false, block: suspend () -> Unit) {
+        val state = _state.value
+        if (state.isBusy) return
+        _state.value = state.copy(isSaving = !deleting, isDeleting = deleting)
+        viewModelScope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.value = _state.value.copy(errorMessage = "${action}失败：${e.message ?: "未知错误"}")
+            } finally {
+                _state.value = _state.value.copy(isSaving = false, isDeleting = false)
+            }
+        }
+    }
+}
+
+/** 文本框接受系统数字键盘的逗号或点，保存时统一为点。 */
+internal fun parseMoneyField(input: String): Long? {
+    val text = input.trim().replace(',', '.')
+    if (text.length > 20 || text.any { it !in '0'..'9' && it != '.' } ||
+        text.substringAfter('.', "").length > 2) return null
+    return AmountFormatter.parse(text)
 }

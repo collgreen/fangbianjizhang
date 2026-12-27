@@ -11,18 +11,41 @@ class UpdateTransactionUseCase @Inject constructor(
     private val balanceAdjuster: BalanceAdjuster,
     private val runner: TransactionRunner
 ) {
-    suspend operator fun invoke(newTransaction: Transaction) {
+    suspend operator fun invoke(newTransaction: Transaction, expected: Transaction? = null) {
         runner {
-            val old = transactionRepo.getByIdOnce(newTransaction.id) ?: return@runner
-            balanceAdjuster.reverse(old)
-            val split = balanceAdjuster.apply(newTransaction)
-            transactionRepo.update(
-                newTransaction.copy(
-                    createdAt = old.createdAt,
-                    usedPart = split?.usedPart,
-                    installmentPart = split?.installmentPart
-                )
+            val old = current(newTransaction.id, expected)
+            require(old.recurringId == null || newTransaction.transactionDate == old.transactionDate) {
+                "定期流水按扣款日防重，不能修改日期"
+            }
+            val edited = newTransaction.copy(
+                createdAt = old.createdAt,
+                imageUri = old.imageUri,
+                recurringId = old.recurringId,
+                usedPart = old.usedPart,
+                installmentPart = old.installmentPart
             )
+            // 备注、日期、分类及借贷信息不改变账务，不能用今日欠款重新分配历史还款。
+            if (old.type == edited.type && old.amount == edited.amount && old.accountId == edited.accountId &&
+                old.targetAccountId == edited.targetAccountId && old.fee == edited.fee) {
+                transactionRepo.update(edited)
+            } else {
+                balanceAdjuster.reverse(old)
+                val split = balanceAdjuster.apply(edited)
+                transactionRepo.update(edited.copy(usedPart = split?.usedPart, installmentPart = split?.installmentPart))
+            }
         }
+    }
+
+    suspend fun confirmRepaymentSplit(expected: Transaction, split: BalanceAdjuster.RepaymentSplit): Transaction =
+        runner {
+            val confirmed = balanceAdjuster.confirmSplit(current(expected.id, expected), split)
+            transactionRepo.update(confirmed)
+            confirmed
+        }
+
+    private suspend fun current(id: Long, expected: Transaction?): Transaction {
+        val old = checkNotNull(transactionRepo.getByIdOnce(id)) { "这笔流水已删除或不存在" }
+        check(expected == null || expected == old) { "流水已变更，请重新打开后编辑" }
+        return old
     }
 }

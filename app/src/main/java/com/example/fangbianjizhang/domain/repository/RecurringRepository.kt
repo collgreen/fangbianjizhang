@@ -8,7 +8,9 @@ interface RecurringRepository {
     fun getDueTemplates(todayTimestamp: Long): Flow<List<RecurringTemplate>>
     suspend fun insert(template: RecurringTemplate): Long
     suspend fun update(template: RecurringTemplate)
-    suspend fun setEnabled(id: Long, enabled: Boolean)
-    suspend fun updateNextDueDate(id: Long, nextDate: Long)
+    suspend fun find(id: Long): RecurringTemplate?
+    suspend fun setEnabled(id: Long, enabled: Boolean, resumeDate: Long? = null)
+    suspend fun advance(id: Long, expected: Long, nextDate: Long): Boolean
+    suspend fun hasOccurrence(id: Long, due: Long): Boolean
     suspend fun softDelete(id: Long)
 }

@@ -1,14 +1,9 @@
 package com.example.fangbianjizhang.ui.record
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import android.widget.Toast
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import android.widget.Toast
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -17,8 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.fangbianjizhang.domain.model.TransactionType
@@ -31,6 +25,7 @@ fun RecordScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.saved, state.deleted) {
@@ -44,7 +39,7 @@ fun RecordScreen(
         }
     }
 
-    Column(Modifier.fillMaxSize().navigationBarsPadding()) {
+    Column(Modifier.fillMaxSize().navigationBarsPadding().imePadding()) {
         // Top bar
         TopAppBar(
             title = { if (state.isEditMode) Text("编辑明细") },
@@ -57,17 +52,25 @@ fun RecordScreen(
                 if (state.isEditMode) {
                     IconButton(
                         onClick = { showDeleteConfirm = true },
-                        enabled = !state.isDeleting
+                        enabled = !state.isBusy && !state.needsSplitReview
                     ) {
                         Icon(Icons.Default.Delete, "删除", tint = MaterialTheme.colorScheme.error)
                     }
                 }
                 TextButton(
                     onClick = { viewModel.save() },
-                    enabled = !state.isSaving && state.amount.isNotBlank()
+                    enabled = !state.isBusy && state.amount.isNotBlank()
                 ) { Text("保存") }
             }
         )
+
+        if (state.isLoading || state.loadFailed) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                if (state.isLoading) CircularProgressIndicator()
+                else Text("无法打开这笔流水，请返回后重试。")
+            }
+            return@Column
+        }
 
         if (showDeleteConfirm) {
             AlertDialog(
@@ -92,14 +95,15 @@ fun RecordScreen(
         ) {
             TypeTabs(state.type, viewModel::setType)
             AmountDisplay(state.amount)
-            if (state.type != TransactionType.TRANSFER) {
+            if (state.type == TransactionType.EXPENSE || state.type == TransactionType.INCOME) {
                 CategoryGrid(state, viewModel)
             }
             AccountSelector(state, viewModel)
+            RecordDetails(state, viewModel)
             NoteField(state.note, viewModel::setNote)
         }
 
         // Number pad fixed at bottom
-        NumberPad(viewModel)
+        if (!keyboardVisible) NumberPad(viewModel)
     }
 }

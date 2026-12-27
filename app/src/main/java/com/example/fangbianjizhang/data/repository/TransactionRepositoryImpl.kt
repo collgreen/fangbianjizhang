@@ -46,7 +46,7 @@ class TransactionRepositoryImpl @Inject constructor(
                 .map { (date, txns) ->
                     DailySummary(
                         dayTimestamp = txns.first().transactionDate,
-                        totalExpense = txns.filter { it.type == TransactionType.EXPENSE }.sumOf { it.amount },
+                        totalExpense = txns.dailyExpense(),
                         totalIncome = txns.filter { it.type == TransactionType.INCOME }.sumOf { it.amount },
                         transactions = txns
                     )
@@ -69,5 +69,14 @@ class TransactionRepositoryImpl @Inject constructor(
     }
 
     override suspend fun softDelete(id: Long) =
-        dao.softDelete(id, System.currentTimeMillis())
+        dao.softDelete(id, System.currentTimeMillis()) == 1
+}
+
+/** 与月支出一致：转账只计手续费。 */
+internal fun List<Transaction>.dailyExpense(): Long = sumOf { tx ->
+    when (tx.type) {
+        TransactionType.EXPENSE -> tx.amount
+        TransactionType.TRANSFER -> tx.fee
+        else -> 0L
+    }
 }

@@ -61,6 +61,7 @@ fun HomeScreen(
     onSetBudget: () -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel()
 ) {
+    CalendarRefresh(viewModel::refreshDate)
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val message by viewModel.message.collectAsStateWithLifecycle()
     val motto = remember { mottoList.random() }
@@ -215,16 +216,19 @@ private fun BudgetCard(budget: BudgetStatus, onSetBudget: () -> Unit = {}) {
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer
             )
         ) {
-            Text("设置预算", modifier = Modifier.padding(vertical = 4.dp))
+            Text("设置当前月预算", modifier = Modifier.padding(vertical = 4.dp))
         }
-        return
+        if (budget.yearlyBudget == 0L) return
+        Spacer(Modifier.height(10.dp))
     }
 
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp).animateContentSize(spring(stiffness = Spring.StiffnessLow))) {
-            BudgetProgress(title = "本月预算", budget = budget.budget, spent = budget.spent)
+            if (budget.mode != BudgetMode.NONE) {
+                BudgetProgress(title = "本月预算", budget = budget.budget, spent = budget.spent)
+                if (budget.yearlyBudget > 0) Spacer(Modifier.height(14.dp))
+            }
             if (budget.yearlyBudget > 0) {
-                Spacer(Modifier.height(14.dp))
                 BudgetProgress(title = "年度预算", budget = budget.yearlyBudget, spent = budget.yearlySpent)
             }
         }
@@ -301,7 +305,7 @@ private fun RepaymentSection(reminders: List<RepaymentReminder>) {
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            "${r.daysLeft}天后",
+                            if (r.daysLeft == 0) "今天到期" else "${r.daysLeft}天后",
                             color = if (r.daysLeft <= 3) ExpenseRed else MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
@@ -341,7 +345,7 @@ private fun TransactionItem(
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
-    val isExpense = tx.type == TransactionType.EXPENSE
+    val isExpense = tx.type == TransactionType.EXPENSE || tx.type == TransactionType.LOAN_LEND
     val isTransfer = tx.type == TransactionType.TRANSFER
     val color = when {
         isTransfer -> MaterialTheme.colorScheme.onSurface
@@ -356,6 +360,9 @@ private fun TransactionItem(
     val title = tx.categoryName ?: tx.type.label
     val subtitle = listOfNotNull(
         accountText,
+        if (isTransfer && tx.fee > 0) "手续费 ${AmountFormatter.toDisplayWithSymbol(tx.fee)}" else null,
+        tx.counterparty?.takeIf { it.isNotBlank() },
+        tx.dueDate?.let { "到期 ${DateUtils.toLocalDate(it)}" },
         tx.note?.takeIf { it.isNotBlank() }
     ).joinToString(" · ")
 
@@ -389,8 +396,8 @@ private fun DeleteConfirmDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val isExpense = tx.type == TransactionType.EXPENSE
-    val sign = if (isExpense) "-" else "+"
+    val isExpense = tx.type == TransactionType.EXPENSE || tx.type == TransactionType.LOAN_LEND
+    val sign = if (isExpense) "-" else if (tx.type == TransactionType.TRANSFER) "" else "+"
     val typeName = tx.categoryName ?: tx.type.label
 
     AlertDialog(

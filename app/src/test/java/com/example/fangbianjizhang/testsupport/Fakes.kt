@@ -15,9 +15,23 @@ class FakeAccountRepository(vararg accounts: Account) : AccountRepository {
 
     private val store = accounts.associateBy { it.id }.toMutableMap()
 
+    private val deleted = mutableSetOf<Long>()
+    override suspend fun getActiveByIdOnce(id: Long): Account? = store[id]?.takeUnless { id in deleted }
+
     fun get(id: Long): Account = store.getValue(id)
 
     fun snapshot(): Map<Long, Account> = store.toMap()
+
+    internal fun rollbackPoint(): () -> Unit {
+        val rows = snapshot()
+        val archived = deleted.toSet()
+        return {
+            store.clear()
+            store.putAll(rows)
+            deleted.clear()
+            deleted.addAll(archived)
+        }
+    }
 
     override suspend fun getByIdOnce(id: Long): Account? = store[id]
 
@@ -49,16 +63,16 @@ class FakeAccountRepository(vararg accounts: Account) : AccountRepository {
         store[id]?.let { store[id] = it.copy(alreadyPaid = value) }
     }
 
-    override fun getAllActive(): Flow<List<Account>> = flowOf(store.values.toList())
+    override fun getAllActive(): Flow<List<Account>> = flowOf(store.values.filterNot { it.id in deleted })
     override fun getByType(type: AccountType): Flow<List<Account>> =
-        flowOf(store.values.filter { it.type == type })
+        flowOf(store.values.filter { it.type == type && it.id !in deleted })
     override fun getById(id: Long): Flow<Account?> = flowOf(store[id])
     override suspend fun insert(account: Account): Long {
         store[account.id] = account
         return account.id
     }
     override suspend fun update(account: Account) { store[account.id] = account }
-    override suspend fun softDelete(id: Long) { store.remove(id) }
+    override suspend fun softDelete(id: Long) { deleted.add(id) }
     override fun getNetAsset(): Flow<NetAsset> = flowOf(NetAsset(0, 0, 0, 0))
 }
 
@@ -68,10 +82,24 @@ class FakeTransactionRepository : TransactionRepository {
     private val store = mutableMapOf<Long, Transaction>()
     private var nextId = 1L
 
-    fun get(id: Long): Transaction? = store[id]
-    fun all(): List<Transaction> = store.values.toList()
+    private val deleted = mutableSetOf<Long>()
+    fun get(id: Long): Transaction? = store[id]?.takeUnless { id in deleted }
+    fun all(): List<Transaction> = store.values.filterNot { it.id in deleted }
 
-    override suspend fun getByIdOnce(id: Long): Transaction? = store[id]
+    internal fun rollbackPoint(): () -> Unit {
+        val rows = store.toMap()
+        val archived = deleted.toSet()
+        val sequence = nextId
+        return {
+            store.clear()
+            store.putAll(rows)
+            deleted.clear()
+            deleted.addAll(archived)
+            nextId = sequence
+        }
+    }
+
+    override suspend fun getByIdOnce(id: Long): Transaction? = get(id)
 
     override suspend fun insert(transaction: Transaction) {
         val id = if (transaction.id > 0) transaction.id else nextId++
@@ -79,21 +107,35 @@ class FakeTransactionRepository : TransactionRepository {
     }
 
     override suspend fun update(transaction: Transaction) {
+        check(get(transaction.id) != null)
         store[transaction.id] = transaction
     }
 
-    override suspend fun softDelete(id: Long) { store.remove(id) }
+    override suspend fun softDelete(id: Long): Boolean = id in store && deleted.add(id)
 
     override fun getByDateRange(start: Long, end: Long): Flow<List<Transaction>> =
-        flowOf(store.values.toList())
+        flowOf(all())
     override fun getByAccount(accountId: Long): Flow<List<Transaction>> =
-        flowOf(store.values.filter { it.accountId == accountId || it.targetAccountId == accountId })
+        flowOf(all().filter { it.accountId == accountId || it.targetAccountId == accountId })
     override fun getDailySummary(start: Long, end: Long) =
         throw UnsupportedOperationException("not used in tests")
-    override fun getById(id: Long): Flow<Transaction?> = flowOf(store[id])
+    override fun getById(id: Long): Flow<Transaction?> = flowOf(get(id))
 }
 
-/** 直通事务：测试中直接执行 block */
-class FakeTransactionRunner : TransactionRunner {
-    override suspend fun <T> invoke(block: suspend () -> T): T = block()
+/** 模拟用例失败时回滚；真实事务和并发控制由 Room 集成测试验证。 */
+class FakeTransactionRunner(
+    private val accounts: FakeAccountRepository? = null,
+    private val transactions: FakeTransactionRepository? = null
+) : TransactionRunner {
+    override suspend fun <T> invoke(block: suspend () -> T): T {
+        val undoAccounts = accounts?.rollbackPoint()
+        val undoTransactions = transactions?.rollbackPoint()
+        try {
+            return block()
+        } catch (failure: Throwable) {
+            undoAccounts?.invoke()
+            undoTransactions?.invoke()
+            throw failure
+        }
+    }
 }

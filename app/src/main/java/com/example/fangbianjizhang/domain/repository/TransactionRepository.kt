@@ -20,5 +20,6 @@ interface TransactionRepository {
     suspend fun getByIdOnce(id: Long): Transaction?
     suspend fun insert(transaction: Transaction)
     suspend fun update(transaction: Transaction)
-    suspend fun softDelete(id: Long)
+    /** 仅首次删除有效流水返回 true；调用方据此在同一事务内冲销。 */
+    suspend fun softDelete(id: Long): Boolean
 }

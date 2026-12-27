@@ -1,5 +1,6 @@
 package com.example.fangbianjizhang.domain.usecase.transaction
 
+import com.example.fangbianjizhang.domain.model.Transaction
 import com.example.fangbianjizhang.domain.repository.TransactionRepository
 import com.example.fangbianjizhang.domain.repository.TransactionRunner
 import com.example.fangbianjizhang.domain.service.BalanceAdjuster
@@ -10,11 +11,12 @@ class DeleteTransactionUseCase @Inject constructor(
     private val balanceAdjuster: BalanceAdjuster,
     private val runner: TransactionRunner
 ) {
-    suspend operator fun invoke(id: Long) {
+    suspend operator fun invoke(id: Long, expected: Transaction? = null) {
         runner {
             val t = transactionRepo.getByIdOnce(id) ?: return@runner
-            balanceAdjuster.reverse(t)
-            transactionRepo.softDelete(id)
+            check(expected == null || expected == t) { "流水已变更，请重新打开后删除" }
+            // 抢占有效行成功才冲销；冲销失败时由同一事务回滚软删除。
+            if (transactionRepo.softDelete(id)) balanceAdjuster.reverse(t)
         }
     }
 }

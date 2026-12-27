@@ -1,0 +1,354 @@
+package com.example.fangbianjizhang.data.repository
+
+import android.content.Context
+import android.content.ContextWrapper
+import android.net.Uri
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.room.Room
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.example.fangbianjizhang.data.local.datastore.PreferencesManager
+import com.example.fangbianjizhang.data.local.db.AppDatabase
+import com.example.fangbianjizhang.data.local.db.RoomTransactionRunner
+import com.example.fangbianjizhang.data.local.db.UpgradeSnapshot
+import com.example.fangbianjizhang.data.local.db.entity.*
+import com.example.fangbianjizhang.domain.model.ThemeMode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.time.LocalDate
+import java.time.ZoneId
+
+@RunWith(AndroidJUnit4::class)
+class BackupRestoreTest {
+    private class TestStore : DataStore<Preferences> {
+        override val data = MutableStateFlow(emptyPreferences())
+        var fail = false
+        override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+            val updated = transform(data.value)
+            if (fail) throw IOException("模拟设置存储失败")
+            data.value = updated
+            return updated
+        }
+    }
+
+    private val store = TestStore()
+    private val prefs = PreferencesManager(store)
+    private lateinit var db: AppDatabase
+    private lateinit var work: File
+    private lateinit var context: Context
+    private lateinit var repo: BackupRepositoryImpl
+    private val dao get() = db.backupDao()
+    private val backup get() = File(work, "ledger.json")
+    private val uri get() = Uri.fromFile(backup)
+    private val timestamp = 1_730_000_000_000L
+
+    @Before fun setup() {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        work = Files.createTempDirectory(base.cacheDir.toPath(), "ledger-test").toFile()
+        context = object : ContextWrapper(base) {
+            override fun getNoBackupFilesDir(): File = work
+            override fun getFilesDir(): File = work
+            override fun getDatabasePath(name: String): File = if (File(name).isAbsolute) File(name) else File(work, name)
+            override fun getSharedPreferences(name: String, mode: Int) =
+                base.getSharedPreferences(work.name, mode)
+        }
+        db = Room.inMemoryDatabaseBuilder(base, AppDatabase::class.java).build()
+        repo = repository()
+    }
+
+    private fun repository() = BackupRepositoryImpl(context, dao, db.transactionDao(), prefs, RoomTransactionRunner(db))
+
+    @After fun teardown() {
+        db.close()
+        context.deleteSharedPreferences(work.name)
+        work.deleteRecursively()
+    }
+
+    private fun fund(id: Long, amount: Long) = AccountEntity(
+        id = id, name = "同名", type = "FUND", subType = "BANK_CARD", balance = amount,
+        icon = "card", createdAt = timestamp, updatedAt = timestamp + 1
+    )
+
+    private suspend fun seed() {
+        dao.insertAccounts(listOf(
+            fund(7, 10_000), fund(8, 20_000), fund(9, 0).copy(isDeleted = true, deletedAt = timestamp),
+            fund(10, 0).copy(type = "CREDIT", subType = "CREDIT_CARD", usedAmount = 3_000, installmentAmount = 4_000)
+        ))
+        dao.insertCategories(listOf(
+            CategoryEntity(5, "出行", "EXPENSE", icon = "bus", createdAt = timestamp),
+            CategoryEntity(6, "地铁", "EXPENSE", parentId = 5, icon = "rail", createdAt = timestamp,
+                isDeleted = true, deletedAt = timestamp)
+        ))
+        val template = RecurringEntity(
+            id = 3, name = "按月", amount = 6_000, frequency = "MONTHLY", dayOfMonth = 3,
+            sourceAccountId = 7, targetAccountId = 10, nextDueDate = timestamp + 100_000,
+            lastExecutedAt = timestamp, createdAt = timestamp, updatedAt = timestamp + 10
+        )
+        dao.insertTemplates(listOf(template, template.copy(id = 4, isDeleted = true)))
+        val repayment = TransactionEntity(
+            id = 21, type = "TRANSFER", amount = 6_000, accountId = 7, targetAccountId = 10,
+            fee = 25, recurringId = 3, usedPart = 0, installmentPart = 6_000,
+            transactionDate = timestamp, createdAt = timestamp, updatedAt = timestamp + 5
+        )
+        dao.insertTransactions(listOf(
+            repayment, repayment.copy(id = 22, recurringId = 4),
+            TransactionEntity(id = 23, type = "EXPENSE", amount = 100, accountId = 9, categoryId = 6,
+                transactionDate = timestamp, createdAt = timestamp, updatedAt = timestamp),
+            TransactionEntity(id = 24, type = "TRANSFER", amount = 200, accountId = 7, targetAccountId = 8,
+                transactionDate = timestamp, createdAt = timestamp, updatedAt = timestamp)
+        ))
+        dao.insertBudgets(listOf(
+            BudgetEntity(12, 5, 4_000, "2024-01", timestamp, timestamp),
+            BudgetEntity(13, null, 0, "2024-02", timestamp, timestamp)
+        ))
+        prefs.setTheme(ThemeMode.DARK)
+        repo.exportJson(uri, null).getOrThrow()
+    }
+
+    private suspend fun rows() = LedgerSnapshot(
+        dao.accounts(), dao.categories(), dao.transactions(), dao.budgets(), dao.templates(),
+        preferences = null, exportedAt = 0L
+    )
+
+    private suspend fun newerLedger() {
+        db.accountDao().updateBalance(7, -2_000, timestamp + 10)
+        dao.insertTransactions(listOf(TransactionEntity(id = 25, type = "EXPENSE", amount = 2_000,
+            accountId = 7, transactionDate = timestamp + 10, createdAt = timestamp, updatedAt = timestamp)))
+        assertEquals(1, db.recurringDao().advance(3, timestamp + 100_000, timestamp + 500_000, timestamp + 10))
+        prefs.setTheme(ThemeMode.LIGHT)
+    }
+
+    /** 快照来自隔离的落盘库和设置文件；被恢复的目标始终是内存库。 */
+    private suspend fun captureUpgradeSnapshot() {
+        val oldFile = context.getDatabasePath(AppDatabase.DB_NAME)
+        check(oldFile.parentFile == work)
+        val old = Room.databaseBuilder(context, AppDatabase::class.java, oldFile.absolutePath).build()
+        try {
+            val target = old.backupDao()
+            target.insertAccounts(dao.accounts())
+            target.insertCategories(dao.categories())
+            target.insertTemplates(dao.templates())
+            target.insertTransactions(dao.transactions())
+            target.insertBudgets(dao.budgets())
+        } finally {
+            old.close()
+        }
+        val job = SupervisorJob()
+        try {
+            val store = PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + job)) {
+                File(work, "datastore/settings.preferences_pb")
+            }
+            PreferencesManager(store).restore(prefs.snapshot())
+        } finally {
+            job.cancelAndJoin()
+        }
+        UpgradeSnapshot.ensure(context, AppDatabase.DB_NAME)
+    }
+
+    @Test fun upgradePreviewSkipsOnlyOverdueActiveSchedulesAndUndoRestoresAllRows() = runBlocking(Dispatchers.IO) {
+        seed()
+        val now = System.currentTimeMillis()
+        val old = dao.templates().first()
+        dao.insertTemplates(listOf(old.copy(id = 5, name = "暂停", isEnabled = false),
+            old.copy(id = 6, name = "未来", nextDueDate = now + 90L * 86400000)))
+        val original = rows()
+        assertFalse(repo.recoveryState().hasUpgradeSnapshot)
+        captureUpgradeSnapshot()
+        assertTrue(repo.recoveryState().hasUpgradeSnapshot)
+        val stale = repo.previewUpgradeSnapshot().getOrThrow()
+        newerLedger()
+        val later = rows()
+        assertTrue(repo.restore(stale).isFailure)
+        // 在旧账期预览，当时排到的下一期在确认时也已到期，必须重新预览。
+        val expired = repo.previewUpgradeSnapshotAt(old.nextDueDate).getOrThrow()
+        assertTrue(repo.restore(expired).exceptionOrNull()?.message.orEmpty().contains("到期"))
+        val plan = repo.previewUpgradeSnapshot().getOrThrow()
+        assertEquals(5, plan.current.transactions)
+        assertEquals(4, plan.incoming.transactions)
+        val change = checkNotNull(plan.upgradeSchedule).single()
+        assertEquals(old.name, change.name)
+        assertEquals(old.nextDueDate, change.due)
+        assertTrue(change.next > now)
+        assertEquals(later, rows())
+        assertEquals(ThemeMode.LIGHT, prefs.snapshot().theme)
+        assertFalse(repo.recoveryState().hasPrevious)
+
+        val state = repo.restore(plan).getOrThrow()
+        assertTrue(state.hasUpgradeSnapshot && state.hasPrevious)
+        assertEquals(ThemeMode.DARK, prefs.snapshot().theme)
+        val expected = original.templates.map { if (it.id == old.id) it.copy(nextDueDate = change.next) else it }
+        assertEquals(original.copy(templates = expected), rows())
+        assertTrue(db.recurringDao().getDueTemplates(System.currentTimeMillis()).first().isEmpty())
+        val reopened = repository()
+        val undo = reopened.previewPrevious().getOrThrow()
+        assertNull(undo.upgradeSchedule)
+        reopened.restore(undo).getOrThrow()
+        assertEquals(later, rows())
+        assertEquals(ThemeMode.LIGHT, prefs.snapshot().theme)
+        assertEquals(original.templates, UpgradeSnapshot.read(context, AppDatabase.DB_NAME) { it.backupDao().templates() })
+    }
+
+    @Test fun previewIsImmutableAndUndoRestoresEveryTableAndSettings() = runBlocking(Dispatchers.IO) {
+        seed()
+        val original = rows()
+        newerLedger()
+        val later = rows()
+        val plan = repo.preview(uri, null).getOrThrow()
+        assertEquals(5, plan.current.transactions)
+        assertEquals(4, plan.incoming.transactions)
+        backup.writeText("{}") // 确认时不能重新打开已经变化的文件
+        assertTrue(repo.restore(plan).getOrThrow().hasPrevious)
+        assertEquals(original, rows())
+        assertEquals(ThemeMode.DARK, prefs.snapshot().theme)
+        assertTrue(repo.restore(plan).isFailure)
+        val reopened = repository()
+        reopened.restore(reopened.previewPrevious().getOrThrow()).getOrThrow()
+        assertEquals(later, rows())
+        assertEquals(ThemeMode.LIGHT, prefs.snapshot().theme)
+    }
+
+    @Test fun lateRoomFailureRollsBackAndKeepsThePriorUndoCopy() = runBlocking(Dispatchers.IO) {
+        seed()
+        val original = rows()
+        newerLedger()
+        val later = rows()
+        repo.restore(repo.preview(uri, null).getOrThrow()).getOrThrow()
+        val undo = repo.previewPrevious().getOrThrow()
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("CREATE TRIGGER fail_budget BEFORE INSERT ON budgets BEGIN SELECT RAISE(ABORT, 'stop'); END")
+        assertTrue(repo.restore(undo).isFailure)
+        assertEquals(original, rows())
+        assertEquals(ThemeMode.DARK, prefs.snapshot().theme)
+        sql.execSQL("DROP TRIGGER fail_budget")
+        repo.restore(repo.previewPrevious().getOrThrow()).getOrThrow()
+        assertEquals(later, rows())
+    }
+
+    @Test fun settingsFailureCanBeRetriedAfterReopeningWithoutReplayingLedger() = runBlocking(Dispatchers.IO) {
+        seed()
+        val original = rows()
+        newerLedger()
+        store.fail = true
+        val result = repo.restore(repo.preview(uri, null).getOrThrow()).getOrThrow()
+        assertTrue(result.preferencesPending)
+        assertEquals(original, rows())
+        assertEquals(ThemeMode.LIGHT, prefs.snapshot().theme)
+        store.fail = false
+        db.accountDao().updateBalance(7, 123, timestamp + 100)
+        val reopened = repository()
+        reopened.retryPreferences().getOrThrow()
+        assertFalse(reopened.recoveryState().preferencesPending)
+        assertEquals(ThemeMode.DARK, prefs.snapshot().theme)
+        assertEquals(10_123L, dao.accounts().first().balance)
+    }
+
+    @Test fun incompleteAmbiguousOrStaleRestoreNeverWrites() = runBlocking(Dispatchers.IO) {
+        seed()
+        val source = backup.readText()
+        val plan = repo.preview(uri, null).getOrThrow()
+        newerLedger()
+        val later = rows()
+        assertTrue(repo.restore(plan).isFailure)
+        suspend fun invalid(change: (JSONObject) -> Unit) {
+            backup.writeText(JSONObject(source).apply(change).toString())
+            assertTrue(repo.preview(uri, null).isFailure)
+        }
+        invalid { it.getJSONArray("transactions").getJSONObject(2).put("account_id", 1000) }
+        invalid { it.getJSONArray("accounts").getJSONObject(1).put("id", 7) }
+        invalid { it.getJSONArray("accounts").getJSONObject(3).remove("installment_amount") }
+        invalid { it.getJSONObject("preferences").put("month_start_day", "oops") }
+        invalid { it.getJSONObject("counts").put("transactions", 0) }
+        invalid { it.put("schema_version", 999) }
+        invalid { it.remove("budgets") }
+        assertEquals(later, rows())
+        assertEquals(ThemeMode.LIGHT, prefs.snapshot().theme)
+        assertFalse(repo.recoveryState().hasPrevious)
+    }
+
+    @Test fun rejectsBrokenSplitsAndImpossibleTransactionFieldsBeforeRestore() = runBlocking(Dispatchers.IO) {
+        seed()
+        val original = rows()
+        val json = backup.readText()
+        suspend fun reject(table: String, index: Int, key: String, value: Any) {
+            val root = JSONObject(json)
+            root.getJSONArray(table).getJSONObject(index).put(key, value)
+            backup.writeText(root.toString())
+            assertTrue("必须拒绝 $table.$key=$value", repo.preview(uri, null).isFailure)
+        }
+        reject("accounts", 0, "type", "INVALID")
+        reject("transactions", 0, "type", "INVALID")
+        reject("transactions", 2, "fee", 1)
+        reject("transactions", 2, "target_account_id", 7)
+        reject("transactions", 0, "installment_part", JSONObject.NULL)
+        reject("transactions", 0, "used_part", 100)
+        reject("transactions", 3, "used_part", 0)
+        assertEquals(original, rows())
+        assertFalse(repo.recoveryState().hasPrevious)
+    }
+
+    @Test fun versionTwoPreservesRepaymentAndStopsBudgetInheritanceInExportMonth() = runBlocking(Dispatchers.IO) {
+        seed()
+        val old = JSONObject(backup.readText()).apply {
+            put("schema_version", 2)
+            put("exported_at", LocalDate.of(2024, 3, 15).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli())
+            remove("counts")
+            getJSONArray("budgets").remove(1)
+            getJSONObject("preferences").put("budget_mode", "NONE")
+        }
+        backup.writeText(old.toString())
+        repo.restore(repo.preview(uri, null).getOrThrow()).getOrThrow()
+        val marker = dao.budgets().single { it.yearMonth == "2024-03" }
+        assertNull(marker.categoryId)
+        assertEquals(0L, marker.amount)
+        assertEquals(6_000L, dao.transactions().first().installmentPart)
+    }
+
+    @Test fun csvBeginsWithUtf8BomAndIncludesHistoricalNames() = runBlocking(Dispatchers.IO) {
+        seed()
+        val file = File(work, "report.csv")
+        repo.exportCsv(Uri.fromFile(file), 0, timestamp + 1).getOrThrow()
+        val bytes = file.readBytes()
+        assertArrayEquals(byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()), bytes.copyOf(3))
+        assertTrue(String(bytes, Charsets.UTF_8).contains("地铁"))
+    }
+
+    @Test fun versionOneKeepsUnknownRepaymentSplitAndNeverGuessesMissingReferences() = runBlocking(Dispatchers.IO) {
+        seed()
+        val old = JSONObject(backup.readText()).apply {
+            put("schema_version", 1)
+            remove("counts")
+            remove("preferences")
+            val rows = getJSONArray("transactions")
+            for (i in 0 until rows.length()) {
+                rows.getJSONObject(i).remove("used_part")
+                rows.getJSONObject(i).remove("installment_part")
+            }
+        }
+        backup.writeText(old.toString())
+        val plan = repo.preview(uri, null).getOrThrow()
+        assertTrue(plan.warnings.any { "拆分" in it })
+        repo.restore(plan).getOrThrow()
+        assertNull(dao.transactions().first().usedPart)
+        assertNull(dao.transactions().first().installmentPart)
+        old.getJSONArray("accounts").remove(2)
+        backup.writeText(old.toString())
+        assertTrue(repo.preview(uri, null).isFailure)
+    }
+}

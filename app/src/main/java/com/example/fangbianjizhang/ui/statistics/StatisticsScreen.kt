@@ -15,6 +15,11 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -22,16 +27,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.fangbianjizhang.data.local.db.dao.CategoryTotal
+import com.example.fangbianjizhang.ui.home.CalendarRefresh
 import com.example.fangbianjizhang.data.local.db.dao.TransferFlowStat
 import com.example.fangbianjizhang.domain.model.BudgetMode
 import com.example.fangbianjizhang.ui.theme.ExpenseRed
 import com.example.fangbianjizhang.ui.theme.IncomeGreen
 import com.example.fangbianjizhang.ui.theme.WarningOrange
 import com.example.fangbianjizhang.util.AmountFormatter
+import java.util.Locale
 
 @Composable
 fun StatisticsScreen(viewModel: StatisticsViewModel = hiltViewModel()) {
+    CalendarRefresh(viewModel::refreshDate)
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val expandedIds by viewModel.expandedCategories.collectAsStateWithLifecycle()
 
@@ -47,8 +54,11 @@ fun StatisticsScreen(viewModel: StatisticsViewModel = hiltViewModel()) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item { MonthSelector(state, viewModel) }
+        item { PeriodSelector(state.period, viewModel) }
         item { SummaryRow(state) }
+        if (state.trend.isNotEmpty()) {
+            item { AnnualTrend(state) }
+        }
         item { TypeToggle(state.statType, viewModel::setStatType) }
         if (state.statType == StatType.TRANSFER) {
             if (state.transferStats.isNotEmpty()) {
@@ -105,7 +115,7 @@ private fun TransferRanking(stats: List<TransferFlowStat>) {
             }
             Spacer(Modifier.height(10.dp))
             if (stats.isEmpty()) {
-                Text("本月暂无转账记录", style = MaterialTheme.typography.bodySmall)
+                Text("所选期间暂无转账记录", style = MaterialTheme.typography.bodySmall)
             }
             stats.forEachIndexed { i, flow ->
                 val pct = if (total > 0) flow.total * 100f / total else 0f
@@ -131,7 +141,7 @@ private fun TransferRanking(stats: List<TransferFlowStat>) {
                         )
                     }
                     Text(
-                        "${AmountFormatter.toDisplayWithSymbol(flow.total)}  ${String.format("%.0f%%", pct)}",
+                        "${AmountFormatter.toDisplayWithSymbol(flow.total)}  ${String.format(Locale.ROOT, "%.0f%%", pct)}",
                         style = MaterialTheme.typography.titleSmall
                     )
                 }
@@ -145,15 +155,113 @@ private fun TransferRanking(stats: List<TransferFlowStat>) {
 }
 
 @Composable
-private fun MonthSelector(state: StatisticsUiState, vm: StatisticsViewModel) {
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        TextButton(onClick = { vm.prevMonth() }) { Text("◀") }
-        Text("${state.year}年${state.month}月", style = MaterialTheme.typography.headlineMedium)
-        TextButton(onClick = { vm.nextMonth() }) { Text("▶") }
+private fun PeriodSelector(period: StatisticsPeriod, vm: StatisticsViewModel) {
+    var choosingDates by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            PeriodType.entries.forEachIndexed { index, type ->
+                SegmentedButton(
+                    selected = period.type == type,
+                    onClick = {
+                        if (type == PeriodType.CUSTOM) choosingDates = true else vm.changePeriod(type)
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(index, PeriodType.entries.size)
+                ) { Text(type.label) }
+            }
+        }
+        if (period.type == PeriodType.CUSTOM) {
+            TextButton(onClick = { choosingDates = true }) {
+                Text("${period.dates.start} 至 ${period.dates.endInclusive}")
+            }
+        } else {
+            val yearly = period.type == PeriodType.YEAR
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { vm.shiftPeriod(-1) }) { Text("◀") }
+                Text(
+                    if (yearly) "${period.month.year}年度账单" else "${period.month.year}年${period.month.monthValue}月",
+                    style = MaterialTheme.typography.headlineSmall
+                )
+                TextButton(
+                    onClick = { vm.shiftPeriod(1) },
+                    enabled = period.dates.endInclusive < period.today
+                ) { Text("▶") }
+            }
+        }
+    }
+    if (choosingDates) {
+        RangeDialog(period, onDismiss = { choosingDates = false }) { start, end ->
+            vm.selectDates(pickerDate(start), pickerDate(end))
+            choosingDates = false
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RangeDialog(period: StatisticsPeriod, onDismiss: () -> Unit, onSelect: (Long, Long) -> Unit) {
+    val picker = rememberDateRangePickerState(
+        initialSelectedStartDateMillis = period.custom?.start?.toPickerMillis(),
+        initialSelectedEndDateMillis = period.custom?.endInclusive?.toPickerMillis(),
+        initialDisplayedMonthMillis = (period.custom?.start ?: period.month.atDay(1)).toPickerMillis()
+    )
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDismiss) { Text("取消") }
+                    Text("自定义日期范围", style = MaterialTheme.typography.titleMedium)
+                    val start = picker.selectedStartDateMillis
+                    val end = picker.selectedEndDateMillis
+                    TextButton(enabled = start != null && end != null, onClick = {
+                        if (start != null && end != null) onSelect(start, end)
+                    }) { Text("确定") }
+                }
+                DateRangePicker(state = picker, modifier = Modifier.weight(1f), title = null)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AnnualTrend(state: StatisticsUiState) {
+    val largest = state.trend.maxOf { maxOf(it.income, it.expense) }.coerceAtLeast(1)
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("月度趋势 · 按全年 12 个月计算月均", style = MaterialTheme.typography.titleSmall)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("月均收入 ${AmountFormatter.toDisplayWithSymbol((state.totalIncome + 6) / 12)}",
+                    style = MaterialTheme.typography.bodySmall, color = IncomeGreen)
+                Text("月均支出 ${AmountFormatter.toDisplayWithSymbol((state.totalExpense + 6) / 12)}",
+                    style = MaterialTheme.typography.bodySmall, color = ExpenseRed)
+            }
+            state.trend.forEach { row ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("${row.month}月", Modifier.width(38.dp), style = MaterialTheme.typography.bodySmall)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        LinearProgressIndicator(
+                            progress = { row.income.toFloat() / largest },
+                            color = IncomeGreen,
+                            modifier = Modifier.fillMaxWidth().height(5.dp)
+                        )
+                        LinearProgressIndicator(
+                            progress = { row.expense.toFloat() / largest },
+                            color = ExpenseRed,
+                            modifier = Modifier.fillMaxWidth().height(5.dp)
+                        )
+                    }
+                    Column(Modifier.padding(start = 10.dp), horizontalAlignment = Alignment.End) {
+                        Text("收 ${AmountFormatter.toDisplayWithSymbol(row.income)}", color = IncomeGreen,
+                            style = MaterialTheme.typography.labelSmall)
+                        Text("支 ${AmountFormatter.toDisplayWithSymbol(row.expense)}", color = ExpenseRed,
+                            style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -218,21 +326,22 @@ private fun CategoryRanking(
             }
             state.categoryStats.forEachIndexed { i, cat ->
                 val pct = if (total > 0) cat.total * 100f / total else 0f
-                val isExpanded = expandedIds.contains(cat.category_id)
+                val canExpand = cat.category_id > 0
+                val isExpanded = canExpand && expandedIds.contains(cat.category_id)
                 val catBudget = if (isExpense && state.budgetMode == BudgetMode.PER_CATEGORY)
                     state.categoryBudgets[cat.category_id] else null
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(6.dp))
-                        .clickable { viewModel.toggleCategoryExpand(cat.category_id) }
+                        .clickable(enabled = canExpand) { viewModel.toggleCategoryExpand(cat.category_id) }
                         .padding(vertical = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("${i + 1}. ${cat.category_name}", style = MaterialTheme.typography.bodyMedium)
-                        Icon(
+                        if (canExpand) Icon(
                             if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
@@ -240,7 +349,7 @@ private fun CategoryRanking(
                         )
                     }
                     Text(
-                        "${AmountFormatter.toDisplayWithSymbol(cat.total)}  ${String.format("%.0f%%", pct)}",
+                        "${AmountFormatter.toDisplayWithSymbol(cat.total)}  ${String.format(Locale.ROOT, "%.0f%%", pct)}",
                         style = MaterialTheme.typography.titleSmall
                     )
                 }
@@ -332,9 +441,8 @@ private fun CategoryBudgetRow(spent: Long, budget: Long) {
 private fun SubCategoryList(parentId: Long, parentTotal: Long, viewModel: StatisticsViewModel) {
     val ui by viewModel.uiState.collectAsStateWithLifecycle()
     // remember 固定 Flow 实例：否则每次重组都新建 Flow、重启 Room 订阅；
-    // 以年/月/收支类型为 key，切换时正确重建
-    val statsFlow = remember(parentId, ui.year, ui.month, ui.statType) {
-        viewModel.getSubCategoryStats(parentId)
+    val statsFlow = remember(parentId, ui.period, ui.statType) {
+        viewModel.getSubCategoryStats(parentId, ui.period, ui.statType)
     }
     val subCategories by statsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
@@ -358,7 +466,7 @@ private fun SubCategoryList(parentId: Long, parentTotal: Long, viewModel: Statis
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
-                        "${AmountFormatter.toDisplayWithSymbol(sub.total)}  ${String.format("%.0f%%", subPct)}",
+                        "${AmountFormatter.toDisplayWithSymbol(sub.total)}  ${String.format(Locale.ROOT, "%.0f%%", subPct)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

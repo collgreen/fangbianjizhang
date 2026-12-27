@@ -8,6 +8,7 @@ import com.example.fangbianjizhang.domain.model.TransactionType
 import com.example.fangbianjizhang.testsupport.FakeAccountRepository
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -154,5 +155,44 @@ class BalanceAdjusterTest {
             )
             assertEquals("case ${case.name} should round-trip", before, repo.snapshot())
         }
+    }
+
+    @Test
+    fun `invalid source combinations and invalid transfers make no changes`() = runBlocking {
+        val repo = FakeAccountRepository(fund(1), credit(2), loan(3, 9990_00))
+        val adjuster = BalanceAdjuster(repo)
+        val before = repo.snapshot()
+        for (entry in listOf(
+            txn(TransactionType.EXPENSE, 100, 3),
+            txn(TransactionType.TRANSFER, 100, 3, 1),
+            txn(TransactionType.LOAN_BORROW, 100, 2), txn(TransactionType.LOAN_BORROW, 100, 3),
+            txn(TransactionType.LOAN_LEND, 100, 2), txn(TransactionType.LOAN_LEND, 100, 3),
+            txn(TransactionType.TRANSFER, 100, 1), txn(TransactionType.TRANSFER, 100, 1, 1),
+            txn(TransactionType.TRANSFER, 100, 1, 77), txn(TransactionType.TRANSFER, 100, 1, 2, -1),
+            txn(TransactionType.TRANSFER, 10_01, 1, 3), txn(TransactionType.INCOME, 10_01, 3)
+        )) {
+            assertTrue("Should reject $entry", runCatching { adjuster.apply(entry) }.isFailure)
+            assertEquals(before, repo.snapshot())
+        }
+    }
+
+    @Test
+    fun `repaying exact credit balance only costs the fee in net assets`() = runBlocking {
+        val repo = FakeAccountRepository(fund(1, 500_00), credit(2, 20_00, 10_00))
+        val split = BalanceAdjuster(repo).apply(txn(TransactionType.TRANSFER, 30_00, 1, 2, 2_00))
+        assertEquals(BalanceAdjuster.RepaymentSplit(20_00, 10_00), split)
+        assertEquals(468_00, repo.get(1).balance)
+        assertEquals(0L, repo.get(2).usedAmount)
+        assertEquals(0L, repo.get(2).installmentAmount)
+    }
+
+    @Test
+    fun `investment borrowing and lending change the displayed balance`() = runBlocking {
+        val repo = FakeAccountRepository(fund(1).copy(type = AccountType.INVESTMENT, subType = AccountSubType.STOCK))
+        val adjuster = BalanceAdjuster(repo)
+        adjuster.apply(txn(TransactionType.LOAN_BORROW, 20_00, 1))
+        assertEquals(120_00, repo.get(1).balance)
+        adjuster.apply(txn(TransactionType.LOAN_LEND, 30_00, 1))
+        assertEquals(90_00, repo.get(1).balance)
     }
 }

@@ -28,6 +28,9 @@ class AccountRepositoryImpl @Inject constructor(
     override suspend fun getByIdOnce(id: Long): Account? =
         dao.getByIdOnce(id)?.toDomain()
 
+    override suspend fun getActiveByIdOnce(id: Long): Account? =
+        dao.getByIdOnce(id)?.takeUnless { it.isDeleted }?.toDomain()
+
     override suspend fun insert(account: Account): Long =
         dao.insert(account.toEntity())
 

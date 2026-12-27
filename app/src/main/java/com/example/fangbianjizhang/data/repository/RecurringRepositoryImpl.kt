@@ -28,11 +28,15 @@ class RecurringRepositoryImpl @Inject constructor(
         dao.update(template.toEntity(System.currentTimeMillis()))
     }
 
-    override suspend fun setEnabled(id: Long, enabled: Boolean) =
-        dao.setEnabled(id, enabled, System.currentTimeMillis())
+    override suspend fun find(id: Long): RecurringTemplate? = dao.find(id)?.toDomain()
 
-    override suspend fun updateNextDueDate(id: Long, nextDate: Long) =
-        dao.updateNextDueDate(id, nextDate, System.currentTimeMillis())
+    override suspend fun setEnabled(id: Long, enabled: Boolean, resumeDate: Long?) =
+        dao.setEnabled(id, enabled, resumeDate, System.currentTimeMillis())
+
+    override suspend fun advance(id: Long, expected: Long, nextDate: Long): Boolean =
+        dao.advance(id, expected, nextDate, System.currentTimeMillis()) == 1
+
+    override suspend fun hasOccurrence(id: Long, due: Long): Boolean = dao.hasOccurrence(id, due)
 
     override suspend fun softDelete(id: Long) =
         dao.softDelete(id, System.currentTimeMillis())
