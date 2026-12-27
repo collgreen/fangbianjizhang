@@ -3,6 +3,7 @@ package com.example.fangbianjizhang.domain.usecase.transaction
 import com.example.fangbianjizhang.domain.model.Transaction
 import com.example.fangbianjizhang.domain.model.TransactionType
 import com.example.fangbianjizhang.domain.repository.TransactionRepository
+import com.example.fangbianjizhang.domain.repository.SnapshotSource
 import com.example.fangbianjizhang.domain.repository.TransactionRunner
 import com.example.fangbianjizhang.domain.service.BalanceAdjuster
 import javax.inject.Inject
@@ -39,10 +40,12 @@ class InsertTransactionUseCase @Inject constructor(
 
     private suspend fun post(transaction: Transaction): Long {
         val split = balanceAdjuster.apply(transaction)
-        return transactionRepo.insert(transaction.copy(
+        val id = transactionRepo.insert(transaction.copy(
             usedPart = split?.usedPart, installmentPart = split?.installmentPart,
             calibrationId = transactionRepo.calibrationId(transaction.accountId, transaction.targetAccountId)
         ))
+        runner.requestSnapshot(if (transaction.recurringId != null) SnapshotSource.RECURRING else SnapshotSource.POST)
+        return id
     }
 }
 

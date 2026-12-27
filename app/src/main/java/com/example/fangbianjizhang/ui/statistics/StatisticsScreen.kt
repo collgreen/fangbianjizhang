@@ -56,8 +56,9 @@ fun StatisticsScreen(viewModel: StatisticsViewModel = hiltViewModel()) {
     ) {
         item { PeriodSelector(state.period, viewModel) }
         item { SummaryRow(state) }
-        if (state.trend.isNotEmpty()) {
-            item { AnnualTrend(state) }
+        item { ReportComparison(state) }
+        if (state.report.trend.isNotEmpty()) {
+            item { PeriodTrend(state) }
         }
         item { TypeToggle(state.statType, viewModel::setStatType) }
         if (state.statType == StatType.TRANSFER) {
@@ -73,6 +74,7 @@ fun StatisticsScreen(viewModel: StatisticsViewModel = hiltViewModel()) {
             }
             item { TransferRanking(state.transferStats) }
         } else {
+            item { CategoryTrend(state) }
             if (state.categoryStats.isNotEmpty()) {
                 item {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -178,7 +180,7 @@ private fun PeriodSelector(period: StatisticsPeriod, vm: StatisticsViewModel) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { vm.shiftPeriod(-1) }) { Text("◀") }
                 Text(
-                    if (yearly) "${period.month.year}年度账单" else "${period.month.year}年${period.month.monthValue}月",
+                    if (yearly) "${period.month.year}年报" else "${period.month.year}年${period.month.monthValue}月报",
                     style = MaterialTheme.typography.headlineSmall
                 )
                 TextButton(
@@ -227,20 +229,32 @@ private fun RangeDialog(period: StatisticsPeriod, onDismiss: () -> Unit, onSelec
 }
 
 @Composable
-private fun AnnualTrend(state: StatisticsUiState) {
-    val largest = state.trend.maxOf { maxOf(it.income, it.expense) }.coerceAtLeast(1)
+private fun PeriodTrend(state: StatisticsUiState) {
+    val yearly = state.period.type == PeriodType.YEAR
+    var expanded by rememberSaveable(yearly) { mutableStateOf(yearly) }
+    val trend = state.report.trend
+    val largest = trend.maxOf { maxOf(it.totals.income, it.totals.expense) }.coerceAtLeast(1)
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("月度趋势 · 按全年 12 个月计算月均", style = MaterialTheme.typography.titleSmall)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(
+                Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(if (yearly) "月度趋势 · 按全年 12 个月计算月均" else "每日收支",
+                    Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "收起" else "展开")
+            }
+            if (yearly) {
                 Text("月均收入 ${AmountFormatter.toDisplayWithSymbol((state.totalIncome + 6) / 12)}",
                     style = MaterialTheme.typography.bodySmall, color = IncomeGreen)
                 Text("月均支出 ${AmountFormatter.toDisplayWithSymbol((state.totalExpense + 6) / 12)}",
                     style = MaterialTheme.typography.bodySmall, color = ExpenseRed)
             }
-            state.trend.forEach { row ->
+            if (expanded) trend.forEach { point ->
+                val row = point.totals
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("${row.month}月", Modifier.width(38.dp), style = MaterialTheme.typography.bodySmall)
+                    Text(point.label, Modifier.width(38.dp), style = MaterialTheme.typography.bodySmall)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         LinearProgressIndicator(
                             progress = { row.income.toFloat() / largest },

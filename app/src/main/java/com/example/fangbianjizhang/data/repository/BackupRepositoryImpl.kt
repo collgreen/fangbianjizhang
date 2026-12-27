@@ -15,6 +15,7 @@ import com.example.fangbianjizhang.domain.repository.BackupRepository
 import com.example.fangbianjizhang.domain.repository.RecoveryState
 import com.example.fangbianjizhang.domain.repository.RestorePlan
 import com.example.fangbianjizhang.domain.repository.RestoreScheduleChange
+import com.example.fangbianjizhang.domain.repository.SnapshotSource
 import com.example.fangbianjizhang.domain.repository.TransactionRunner
 import com.example.fangbianjizhang.domain.usecase.recurring.RecurringSchedule
 import com.example.fangbianjizhang.util.AmountFormatter
@@ -61,7 +62,7 @@ class BackupRepositoryImpl @Inject constructor(
 
     private suspend fun snapshot() = LedgerSnapshot(
         dao.accounts(), dao.categories(), dao.transactions(), dao.budgets(), dao.templates(), prefs.snapshot(),
-        calibrations = dao.calibrations()
+        calibrations = dao.calibrations(), netAssetSnapshots = dao.netAssetSnapshots()
     )
 
     override suspend fun exportJson(outputUri: Uri, password: String?): Result<Unit> = onIo {
@@ -125,7 +126,7 @@ class BackupRepositoryImpl @Inject constructor(
                 row.copy(nextDueDate = next)
             }
             LedgerSnapshot(source.accounts(), source.categories(), source.transactions(), source.budgets(),
-                templates, preferences, capturedAt, source.calibrations())
+                templates, preferences, capturedAt, source.calibrations(), source.netAssetSnapshots())
         }
         Plan(runner { snapshot() }, incoming, changes)
     }
@@ -164,7 +165,7 @@ class BackupRepositoryImpl @Inject constructor(
                     check(dao.accounts() == before.accounts && dao.categories() == before.categories &&
                         dao.transactions() == before.transactions && dao.templates() == before.templates &&
                         dao.budgets() == before.budgets && dao.calibrations() == before.calibrations &&
-                        prefs.snapshot() == before.preferences) {
+                        dao.netAssetSnapshots() == before.netAssetSnapshots && prefs.snapshot() == before.preferences) {
                         "预览后账本或设置已变化，请重新预览"
                     }
                     if (plan.upgradeSchedule != null) {
@@ -173,7 +174,9 @@ class BackupRepositoryImpl @Inject constructor(
                             "预览后已有定期扣款到期，请重新预览升级前快照"
                         }
                     }
+                    plan.data.checkSnapshotTimes(System.currentTimeMillis())
                     replace(plan.data)
+                    runner.requestSnapshot(SnapshotSource.RESTORE)
                 }
             } catch (e: Throwable) {
                 copies.discard(copy)
@@ -193,6 +196,7 @@ class BackupRepositoryImpl @Inject constructor(
     }
 
     private suspend fun replace(data: LedgerSnapshot) {
+        dao.clearNetAssetSnapshots()
         dao.clearCutoffs()
         dao.clearCalibrations()
         dao.clearTransactions()
@@ -207,6 +211,7 @@ class BackupRepositoryImpl @Inject constructor(
         dao.insertCalibrations(data.calibrations)
         dao.protectRestoredSchedules(System.currentTimeMillis())
         dao.insertBudgets(data.budgets)
+        dao.insertNetAssetSnapshots(data.netAssetSnapshots)
     }
 
     override suspend fun retryPreferences(): Result<Unit> = onIo {

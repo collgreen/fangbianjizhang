@@ -26,6 +26,12 @@ interface BackupDao {
     @Query("SELECT * FROM calibrations ORDER BY id")
     suspend fun calibrations(): List<CalibrationEntity>
 
+    @Query("SELECT * FROM net_asset_snapshots ORDER BY local_date")
+    suspend fun netAssetSnapshots(): List<NetAssetSnapshotEntity>
+
+    @Query("DELETE FROM net_asset_snapshots") suspend fun clearNetAssetSnapshots()
+    @Insert suspend fun insertNetAssetSnapshots(rows: List<NetAssetSnapshotEntity>)
+
     @Query("DELETE FROM schedule_cutoffs") suspend fun clearCutoffs()
     @Query("""INSERT INTO schedule_cutoffs (template_id,protected_through)
         SELECT id,:now FROM recurring_templates WHERE is_deleted=0""")

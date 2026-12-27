@@ -1,5 +1,7 @@
 package com.example.fangbianjizhang.data.local.db
 
+import com.example.fangbianjizhang.data.local.db.dao.NetAssetSnapshotDao
+import com.example.fangbianjizhang.data.local.db.entity.NetAssetSnapshotEntity
 import com.example.fangbianjizhang.data.local.db.dao.SearchDao
 import com.example.fangbianjizhang.data.local.db.entity.CalibrationEntity
 import com.example.fangbianjizhang.data.local.db.entity.ScheduleCutoff
@@ -27,12 +29,14 @@ import com.example.fangbianjizhang.data.local.db.entity.TransactionEntity
         BudgetEntity::class,
         RecurringEntity::class,
         CalibrationEntity::class,
-        ScheduleCutoff::class
+        ScheduleCutoff::class,
+        NetAssetSnapshotEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
+    abstract fun netAssetSnapshotDao(): NetAssetSnapshotDao
     abstract fun searchDao(): SearchDao
     abstract fun backupDao(): BackupDao
     abstract fun accountDao(): AccountDao
@@ -43,6 +47,13 @@ abstract class AppDatabase : RoomDatabase() {
 
     companion object {
         const val DB_NAME = "fangbianjizhang.db"
+
+        // 迁移只建空表。当前账本首次安全开库后才采样，升级副本和缺失日期保持原样。
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(NetAssetSnapshotEntity.MIGRATION_SQL)
+            }
+        }
 
         // 只扩展结构，不根据历史流水推算余额、还款归属或校准记录。
         val MIGRATION_4_5 = object : Migration(4, 5) {

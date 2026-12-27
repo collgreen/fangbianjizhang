@@ -18,14 +18,16 @@ internal data class LedgerSnapshot(
     val templates: List<RecurringEntity>,
     val preferences: BackupPreferences?,
     val exportedAt: Long = System.currentTimeMillis(),
-    val calibrations: List<CalibrationEntity> = emptyList()
+    val calibrations: List<CalibrationEntity> = emptyList(),
+    val netAssetSnapshots: List<NetAssetSnapshotEntity> = emptyList()
 ) {
-    val counts get() = LedgerCounts(accounts.size, categories.size, transactions.size, budgets.size, templates.size, calibrations.size)
+    val counts get() = LedgerCounts(accounts.size, categories.size, transactions.size, budgets.size, templates.size,
+        calibrations.size, netAssetSnapshots.size)
 }
 
-/** v1 没有还款拆分，v2 加入拆分，v3 保留原始 ID、删除状态和逐表数量，v4 新增校准及借贷关联。 */
+/** v1 没有还款拆分，v2 加入拆分，v3 保留原始 ID、删除状态和逐表数量，v4 新增校准及借贷关联，v5 保存真实净资产采样。 */
 internal object BackupJson {
-    private const val VERSION = 4
+    private const val VERSION = 5
     private val optionalV1 = setOf("installment_amount", "image_uri", "last_executed_at", "used_part", "installment_part")
 
     fun encode(data: LedgerSnapshot): String = JSONObject().apply {
@@ -35,6 +37,15 @@ internal object BackupJson {
         put("categories", categoriesToJson(data.categories))
         put("transactions", transactionsToJson(data.transactions))
         put("calibrations", calibrationRows(data.calibrations))
+        put("net_asset_snapshots", JSONArray().apply {
+            data.netAssetSnapshots.forEach { row -> put(JSONObject().apply {
+                put("local_date", row.localDate); put("captured_at", row.capturedAt)
+                put("zone_id", row.zoneId); put("offset_minutes", row.offsetMinutes); put("source", row.source)
+                put("fund_total", row.fundTotal); put("investment_total", row.investmentTotal)
+                put("credit_used_total", row.creditUsedTotal); put("loan_remaining_total", row.loanRemainingTotal)
+                put("net", row.net)
+            }) }
+        })
         put("budgets", budgetsToJson(data.budgets))
         put("recurring_templates", recurringToJson(data.templates))
         put("preferences", encodePreferences(requireNotNull(data.preferences)))
@@ -43,6 +54,7 @@ internal object BackupJson {
             put("categories", data.categories.size)
             put("transactions", data.transactions.size)
             put("calibrations", data.calibrations.size)
+            put("net_asset_snapshots", data.netAssetSnapshots.size)
             put("budgets", data.budgets.size)
             put("recurring_templates", data.templates.size)
         })
@@ -190,6 +202,11 @@ internal object BackupJson {
             }
         }
         val counts = if (legacy) null else root.getJSONObject("counts")
+        if (version < 5) {
+            require(!root.has("net_asset_snapshots") && root.optJSONObject("counts")?.has("net_asset_snapshots") != true) {
+                "旧版备份含净资产快照，请核对文件版本"
+            }
+        }
         val prefs = if (version == 1 && !root.has("preferences")) null
             else decodePreferences(root.getJSONObject("preferences"))
 
@@ -273,10 +290,18 @@ internal object BackupJson {
                 before = optionalLong("before_value"), after = optionalLong("after_value"),
                 changedAt = long("changed_at"), reason = optionalText("reason"))
         }
+        val snapshots = if (version < 5) emptyList() else rows("net_asset_snapshots") {
+            NetAssetSnapshotEntity(
+                localDate = text("local_date"), capturedAt = long("captured_at"), zoneId = text("zone_id"),
+                offsetMinutes = int("offset_minutes"), source = text("source"), fundTotal = long("fund_total"),
+                investmentTotal = long("investment_total"), creditUsedTotal = long("credit_used_total"),
+                loanRemainingTotal = long("loan_remaining_total"), net = long("net")
+            )
+        }
         val history = if (legacy && prefs?.budgetMode == BudgetMode.NONE) {
             migrateDisabledBudget(budgets, exportedAt)
         } else budgets
-        return LedgerSnapshot(accounts, categories, transactions, history, templates, prefs, exportedAt, calibrations)
+        return LedgerSnapshot(accounts, categories, transactions, history, templates, prefs, exportedAt, calibrations, snapshots)
     }
 
     private fun migrateDisabledBudget(budgets: List<BudgetEntity>, exportedAt: Long): List<BudgetEntity> {

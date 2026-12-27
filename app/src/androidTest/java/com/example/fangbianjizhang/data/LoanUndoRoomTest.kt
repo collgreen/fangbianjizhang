@@ -21,7 +21,7 @@ class LoanUndoRoomTest {
     private val db = Room.inMemoryDatabaseBuilder(
         InstrumentationRegistry.getInstrumentation().targetContext, AppDatabase::class.java
     ).build()
-    private val accounts = AccountRepositoryImpl(db.accountDao())
+    private val accounts = AccountRepositoryImpl(db)
     private val transactions = TransactionRepositoryImpl(db.transactionDao())
     private val runner = RoomTransactionRunner(db)
     private val adjuster = BalanceAdjuster(accounts)
@@ -50,6 +50,7 @@ class LoanUndoRoomTest {
         assertEquals("小张", partial.counterparty)
         assertEquals(1304_55L, account().balance)
         assertEquals(30_01L, transactions.paid(original.id))
+        assertEquals(1304_55L, db.backupDao().netAssetSnapshots().single().net)
 
         val before = db.backupDao().transactions()
         assertTrue(runCatching { insert.repay(original, 69_99, 70_00) }.exceptionOrNull() is IllegalArgumentException)
@@ -107,6 +108,7 @@ class LoanUndoRoomTest {
         val first = row(insert(expense))
         assertTrue(first.calibrationId > 0)
         assertEquals(890_00L, account().balance)
+        assertEquals(890_00L, db.backupDao().netAssetSnapshots().single().net)
         accounts.update(account(2), account(2).copy(balance = -1_23), "另一户核对")
         delete(first.id, first)
         assertEquals(900_00L, account().balance)
@@ -114,9 +116,13 @@ class LoanUndoRoomTest {
 
         val next = row(insert(expense))
         accounts.update(account(), account().copy(balance = 1234_56), "再次核对")
+        val calibrated = db.backupDao().netAssetSnapshots().single()
+        assertEquals("CALIBRATION", calibrated.source)
+        assertEquals(1233_33L, calibrated.net)
         assertTrue(runCatching { delete(next.id, next) }.exceptionOrNull() is IllegalStateException)
         assertTrue(runCatching { update(next.copy(amount = 11_00), next) }.exceptionOrNull() is IllegalStateException)
         assertEquals(next, row(next.id))
+        assertEquals(calibrated, db.backupDao().netAssetSnapshots().single())
         assertEquals(1234_56L, account().balance)
         assertEquals(-1_23L, account(2).balance)
     }
@@ -127,6 +133,7 @@ class LoanUndoRoomTest {
         val transfer = row(insert(Transaction(type = TransactionType.TRANSFER, accountId = 1,
             targetAccountId = 2, amount = 25_00, fee = 13, transactionDate = 1)))
         assertEquals(1209_43L, account().balance)
+        assertEquals(1234_43L, db.backupDao().netAssetSnapshots().single().net)
         assertEquals(25_00L, account(2).balance)
         accounts.update(account(2), account(2).copy(balance = 0), "转入户已核对")
         assertTrue(runCatching { delete(transfer.id, transfer) }.exceptionOrNull() is IllegalStateException)

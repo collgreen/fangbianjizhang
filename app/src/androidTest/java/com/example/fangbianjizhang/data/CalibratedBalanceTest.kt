@@ -81,7 +81,7 @@ class CalibratedBalanceTest {
             withLedger { db ->
                 assertCashLedger(db)
                 val transactions = TransactionRepositoryImpl(db.transactionDao())
-                val adjuster = BalanceAdjuster(AccountRepositoryImpl(db.accountDao()))
+                val adjuster = BalanceAdjuster(AccountRepositoryImpl(db))
                 val runner = RoomTransactionRunner(db)
                 val update = UpdateTransactionUseCase(transactions, adjuster, runner)
                 val delete = DeleteTransactionUseCase(transactions, adjuster, runner)
@@ -120,9 +120,16 @@ class CalibratedBalanceTest {
         assertEquals(6_78L, accounts[3].installmentAmount)
         assertEquals(300_00L, accounts[4].totalLoan)
         assertEquals(123_45L, accounts[4].alreadyPaid)
-        val assets = AccountRepositoryImpl(db.accountDao()).getNetAsset().first()
+        val assets = AccountRepositoryImpl(db).getNetAsset().first()
         assertEquals(NetAsset(cash, -1_23, 30_23, 176_55), assets)
         assertEquals(if (posted) 1016_55L else 1026_55L, assets.net)
+        val snapshot = db.netAssetSnapshotDao().observeAll().first().single()
+        assertEquals(assets.net, snapshot.net)
+        assertEquals(cash, snapshot.fundTotal)
+        assertEquals(-1_23L, snapshot.investmentTotal)
+        assertEquals(30_23L, snapshot.creditUsedTotal)
+        assertEquals(176_55L, snapshot.loanRemainingTotal)
+        if (posted) assertEquals("POST", snapshot.source)
 
         val rows = db.backupDao().transactions()
         assertEquals(if (posted || undone) listOf(1L, 2L, 3L, 4L) else listOf(1L, 2L, 3L), rows.map { it.id })
@@ -168,7 +175,7 @@ class CalibratedBalanceTest {
             }
             val next = withLedger { db ->
                 val repo = RecurringRepositoryImpl(db.recurringDao())
-                val accounts = AccountRepositoryImpl(db.accountDao())
+                val accounts = AccountRepositoryImpl(db)
                 val runner = RoomTransactionRunner(db)
                 val insert = InsertTransactionUseCase(TransactionRepositoryImpl(db.transactionDao()), BalanceAdjuster(accounts), runner)
                 val execute = ExecuteRecurringUseCase(repo, accounts, insert, runner)
@@ -182,7 +189,7 @@ class CalibratedBalanceTest {
             }
             withLedger { db ->
                 val repo = RecurringRepositoryImpl(db.recurringDao())
-                val accounts = AccountRepositoryImpl(db.accountDao())
+                val accounts = AccountRepositoryImpl(db)
                 val runner = RoomTransactionRunner(db)
                 val insert = InsertTransactionUseCase(TransactionRepositoryImpl(db.transactionDao()), BalanceAdjuster(accounts), runner)
                 val execute = ExecuteRecurringUseCase(repo, accounts, insert, runner)
@@ -228,14 +235,14 @@ class CalibratedBalanceTest {
         assertEquals(6_78L, rows[2].installmentAmount)
         assertEquals(300_00L, rows[3].totalLoan)
         assertEquals(123_45L, rows[3].alreadyPaid)
-        val assets = AccountRepositoryImpl(db.accountDao()).getNetAsset().first()
+        val assets = AccountRepositoryImpl(db).getNetAsset().first()
         assertEquals(NetAsset(123_45, 234_56, 30_23, 176_55), assets)
         assertEquals(151_23L, assets.net)
     }
 
     private suspend fun editOriginalNote(db: AppDatabase) {
         val transactions = TransactionRepositoryImpl(db.transactionDao())
-        val adjuster = BalanceAdjuster(AccountRepositoryImpl(db.accountDao()))
+        val adjuster = BalanceAdjuster(AccountRepositoryImpl(db))
         val update = UpdateTransactionUseCase(transactions, adjuster, RoomTransactionRunner(db))
         val original = checkNotNull(transactions.getByIdOnce(1))
         val edited = original.copy(note = "已核对")
@@ -247,7 +254,7 @@ class CalibratedBalanceTest {
 
     private suspend fun postAndReverse(db: AppDatabase) {
         val transactions = TransactionRepositoryImpl(db.transactionDao())
-        val accounts = AccountRepositoryImpl(db.accountDao())
+        val accounts = AccountRepositoryImpl(db)
         val adjuster = BalanceAdjuster(accounts)
         val runner = RoomTransactionRunner(db)
         val insert = InsertTransactionUseCase(transactions, adjuster, runner)

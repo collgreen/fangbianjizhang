@@ -1,6 +1,10 @@
 package com.example.fangbianjizhang.data.repository
 
+import com.example.fangbianjizhang.data.local.db.AppDatabase
+import com.example.fangbianjizhang.data.local.db.RoomTransactionRunner
 import com.example.fangbianjizhang.data.local.db.dao.AccountDao
+import com.example.fangbianjizhang.domain.repository.SnapshotSource
+import com.example.fangbianjizhang.domain.repository.TransactionRunner
 import com.example.fangbianjizhang.data.mapper.toDomain
 import com.example.fangbianjizhang.data.mapper.toEntity
 import com.example.fangbianjizhang.domain.model.Account
@@ -9,13 +13,14 @@ import com.example.fangbianjizhang.domain.model.Calibration
 import com.example.fangbianjizhang.domain.repository.AccountRepository
 import com.example.fangbianjizhang.domain.repository.NetAsset
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 
 class AccountRepositoryImpl @Inject constructor(
-    private val dao: AccountDao
+    private val dao: AccountDao,
+    private val runner: TransactionRunner
 ) : AccountRepository {
+    internal constructor(db: AppDatabase) : this(db.accountDao(), RoomTransactionRunner(db))
 
     override fun getAllActive(): Flow<List<Account>> =
         dao.getAllActive().map { list -> list.map { it.toDomain() } }
@@ -33,17 +38,19 @@ class AccountRepositoryImpl @Inject constructor(
         dao.getByIdOnce(id)?.takeUnless { it.isDeleted }?.toDomain()
 
     override suspend fun insert(account: Account): Long =
-        dao.insert(account.toEntity())
+        dao.insert(account.toEntity()).also { runner.requestSnapshot(SnapshotSource.ACCOUNT_CREATED) }
 
-    override suspend fun update(expected: Account, account: Account, reason: String?) =
-        dao.edit(expected, account, reason)
+    override suspend fun update(expected: Account, account: Account, reason: String?) {
+        if (dao.edit(expected, account, reason)) runner.requestSnapshot(SnapshotSource.CALIBRATION)
+    }
 
     override fun calibrations(id: Long): Flow<List<Calibration>> = dao.calibrations(id).map { rows ->
         rows.map { Calibration(it.field, it.before, it.after, it.changedAt, it.reason) }
     }
 
-    override suspend fun softDelete(id: Long) =
-        dao.softDelete(id, System.currentTimeMillis())
+    override suspend fun softDelete(id: Long) {
+        if (dao.softDelete(id, System.currentTimeMillis())) runner.requestSnapshot(SnapshotSource.ACCOUNT_DELETED)
+    }
 
     override suspend fun updateBalance(id: Long, delta: Long) =
         dao.updateBalance(id, delta, System.currentTimeMillis())
@@ -57,13 +64,5 @@ class AccountRepositoryImpl @Inject constructor(
     override suspend fun updateAlreadyPaid(id: Long, delta: Long) =
         dao.updateAlreadyPaid(id, delta, System.currentTimeMillis())
 
-    override fun getNetAsset(): Flow<NetAsset> =
-        combine(
-            dao.getFundTotal(),
-            dao.getInvestmentTotal(),
-            dao.getCreditUsedTotal(),
-            dao.getLoanRemainingTotal()
-        ) { fund, invest, credit, loan ->
-            NetAsset(fund, invest, credit, loan)
-        }
+    override fun getNetAsset(): Flow<NetAsset> = dao.getNetAsset()
 }

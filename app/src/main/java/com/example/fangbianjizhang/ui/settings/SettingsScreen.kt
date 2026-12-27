@@ -140,7 +140,7 @@ fun SettingsScreen(
 }
 
 private fun LedgerCounts.description() =
-    "$accounts 个账户，$categories 个分类，$transactions 笔流水，$budgets 条预算，$templates 个定期模板，$calibrations 条校准记录"
+    "$accounts 个账户，$categories 个分类，$transactions 笔流水，$budgets 条预算，$templates 个定期模板，$calibrations 条校准记录，$netAssetSnapshots 个净资产快照"
 
 @Composable
 private fun BackupDialogs(state: BackupUiState, vm: SettingsViewModel) {

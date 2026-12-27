@@ -2,6 +2,7 @@ package com.example.fangbianjizhang.di
 
 import android.content.Context
 import com.example.fangbianjizhang.data.local.db.AppDatabase
+import com.example.fangbianjizhang.data.local.db.NetAssetRecorder
 import com.example.fangbianjizhang.data.local.db.SeedDatabaseCallback
 import com.example.fangbianjizhang.data.local.db.UpgradeScheduleGuard
 import com.example.fangbianjizhang.data.local.db.UpgradeSnapshot
@@ -34,6 +35,7 @@ object DatabaseModule {
         return UpgradeSnapshot.builder(context, name, allowCreate = missing)
             .addCallback(SeedDatabaseCallback())
             .addCallback(UpgradeScheduleGuard(context, name))
+            .addCallback(NetAssetRecorder)
             .build()
     }
 

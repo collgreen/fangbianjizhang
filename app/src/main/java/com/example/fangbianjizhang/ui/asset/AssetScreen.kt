@@ -1,5 +1,6 @@
 package com.example.fangbianjizhang.ui.asset
 
+import com.example.fangbianjizhang.ui.forecast.ForecastCard
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -38,6 +39,11 @@ fun AssetScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item { NetAssetHeader(state) }
+        item {
+            val points by viewModel.snapshots.collectAsStateWithLifecycle(initialValue = emptyList())
+            NetAssetHistory(points)
+        }
+        item { ForecastCard() }
         item { AccountGroup("资金账户", state.fundAccounts) { FundAccountItem(it) { onOpenAccount(it.id) } } }
         item { AccountGroup("信用账户", state.creditAccounts) { CreditAccountItem(it) { onOpenAccount(it.id) } } }
         item { AccountGroup("投资账户", state.investmentAccounts) { FundAccountItem(it) { onOpenAccount(it.id) } } }
@@ -82,10 +88,10 @@ private fun NetAssetHeader(state: AssetUiState) {
 }
 
 @Composable
-private fun <T : Account> AccountGroup(
+private fun AccountGroup(
     title: String,
-    accounts: List<T>,
-    itemContent: @Composable (T) -> Unit
+    accounts: List<Account>,
+    itemContent: @Composable (Account) -> Unit
 ) {
     var expanded by remember { mutableStateOf(true) }
     Card(Modifier.fillMaxWidth()) {
@@ -147,7 +153,7 @@ private fun CreditAccountItem(account: Account, onClick: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Text(
-                "次月还款 ${AmountFormatter.toDisplayWithSymbol(used)}",
+                "信用已用 ${AmountFormatter.toDisplayWithSymbol(used)}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

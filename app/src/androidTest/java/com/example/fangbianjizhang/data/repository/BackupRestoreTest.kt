@@ -12,6 +12,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.fangbianjizhang.data.local.datastore.PreferencesManager
 import com.example.fangbianjizhang.data.local.db.AppDatabase
+import com.example.fangbianjizhang.data.local.db.NetAssetRecorder
+import com.example.fangbianjizhang.domain.repository.SnapshotSource
 import com.example.fangbianjizhang.data.local.db.RoomTransactionRunner
 import com.example.fangbianjizhang.data.local.db.UpgradeSnapshot
 import com.example.fangbianjizhang.data.local.db.entity.*
@@ -35,6 +37,8 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.time.Clock
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -125,10 +129,17 @@ class BackupRestoreTest {
         repo.exportJson(uri, null).getOrThrow()
     }
 
+    // 两次确认都会产生新的当天真实点；旧回归用此处独立逐行核对原有业务表。
     private suspend fun rows() = LedgerSnapshot(
         dao.accounts(), dao.categories(), dao.transactions(), dao.budgets(), dao.templates(),
         preferences = null, exportedAt = 0L, calibrations = dao.calibrations()
     )
+
+    private fun legacy(version: Int) = JSONObject(backup.readText()).apply {
+        put("schema_version", version)
+        remove("net_asset_snapshots")
+        getJSONObject("counts").remove("net_asset_snapshots")
+    }
 
     private suspend fun newerLedger() {
         db.accountDao().updateBalance(7, -2_000, timestamp + 10)
@@ -151,6 +162,7 @@ class BackupRestoreTest {
             target.insertTransactions(dao.transactions())
             target.insertBudgets(dao.budgets())
             target.insertCalibrations(dao.calibrations())
+            target.insertNetAssetSnapshots(dao.netAssetSnapshots())
         } finally {
             old.close()
         }
@@ -309,8 +321,7 @@ class BackupRestoreTest {
 
     @Test fun versionTwoPreservesRepaymentAndStopsBudgetInheritanceInExportMonth() = runBlocking(Dispatchers.IO) {
         seed()
-        val old = JSONObject(backup.readText()).apply {
-            put("schema_version", 2)
+        val old = legacy(2).apply {
             put("exported_at", LocalDate.of(2024, 3, 15).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli())
             remove("counts")
             getJSONArray("budgets").remove(1)
@@ -335,8 +346,7 @@ class BackupRestoreTest {
 
     @Test fun versionOneKeepsUnknownRepaymentSplitAndNeverGuessesMissingReferences() = runBlocking(Dispatchers.IO) {
         seed()
-        val old = JSONObject(backup.readText()).apply {
-            put("schema_version", 1)
+        val old = legacy(1).apply {
             remove("counts")
             remove("preferences")
             val rows = getJSONArray("transactions")
@@ -356,8 +366,140 @@ class BackupRestoreTest {
         assertTrue(repo.preview(uri, null).isFailure)
     }
 
+    private suspend fun sample(day: Int) {
+        val time = Instant.parse("2024-02-${day}T03:04:05Z")
+        NetAssetRecorder.capture(db, SnapshotSource.OPEN, Clock.fixed(time, ZoneId.of("Asia/Shanghai")))
+    }
+
+    @Test fun versionFiveReplacesTheWholeCurveAndUndoRecoversOnlyThePreviousLedger() = runBlocking(Dispatchers.IO) {
+        seed()
+        sample(21)
+        val incoming = dao.netAssetSnapshots().single()
+        repo.exportJson(uri, null).getOrThrow()
+        val json = JSONObject(backup.readText())
+        assertEquals(5, json.getInt("schema_version"))
+        assertEquals(1, json.getJSONObject("counts").getInt("net_asset_snapshots"))
+        assertEquals(listOf(incoming), BackupJson.decode(json.toString()).netAssetSnapshots)
+        newerLedger()
+        dao.clearNetAssetSnapshots()
+        sample(23)
+        val stale = repo.preview(uri, null).getOrThrow()
+        sample(24) // 只有历史发生变化，确认也必须失败。
+        val previous = dao.netAssetSnapshots()
+        assertTrue(repo.restore(stale).isFailure)
+        assertEquals(previous, dao.netAssetSnapshots())
+        assertFalse(repo.recoveryState().hasPrevious)
+
+        val plan = repo.preview(uri, null).getOrThrow()
+        assertEquals(2, plan.current.netAssetSnapshots)
+        assertEquals(1, plan.incoming.netAssetSnapshots)
+        val before = System.currentTimeMillis()
+        repo.restore(plan).getOrThrow()
+        val restored = dao.netAssetSnapshots()
+        assertEquals(listOf(incoming), restored.dropLast(1))
+        assertEquals(23_000L, restored.last().net)
+        assertEquals("RESTORE", restored.last().source)
+        assertTrue(restored.last().capturedAt >= before)
+        val reopened = repository()
+        val undo = reopened.previewPrevious().getOrThrow()
+        assertEquals(2, undo.incoming.netAssetSnapshots)
+        reopened.restore(undo).getOrThrow()
+        val undone = dao.netAssetSnapshots()
+        assertEquals(previous, undone.dropLast(1))
+        assertEquals(21_000L, undone.last().net)
+        assertEquals("RESTORE", undone.last().source)
+    }
+
+    @Test fun upgradeCopyPreservesOriginalSamplesAndSnapshotInsertFailureRollsBackReplacement() = runBlocking(Dispatchers.IO) {
+        seed()
+        sample(21)
+        val initial = dao.netAssetSnapshots().single()
+        captureUpgradeSnapshot()
+        newerLedger()
+        dao.clearNetAssetSnapshots()
+        sample(25)
+        val originalRows = rows()
+        val originalCurve = dao.netAssetSnapshots()
+        val plan = repo.previewUpgradeSnapshot().getOrThrow()
+        assertEquals(1, plan.incoming.netAssetSnapshots)
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("""CREATE TRIGGER fail_import BEFORE INSERT ON net_asset_snapshots
+            BEGIN SELECT RAISE(ABORT, 'stop'); END""")
+        assertTrue(repo.restore(plan).isFailure)
+        assertEquals(originalRows, rows())
+        assertEquals(originalCurve, dao.netAssetSnapshots())
+        assertFalse(repo.recoveryState().hasPrevious)
+        sql.execSQL("DROP TRIGGER fail_import")
+        repo.restore(repo.previewUpgradeSnapshot().getOrThrow()).getOrThrow()
+        assertEquals(listOf(initial), dao.netAssetSnapshots().dropLast(1))
+        assertEquals(listOf(initial), UpgradeSnapshot.read(context, AppDatabase.DB_NAME) { it.backupDao().netAssetSnapshots() })
+        repo.restore(repo.previewPrevious().getOrThrow()).getOrThrow()
+        assertEquals(originalRows, rows())
+        assertEquals(originalCurve, dao.netAssetSnapshots().dropLast(1))
+    }
+
+    @Test fun invalidSnapshotsNeverReachTheReplacementTransaction() = runBlocking(Dispatchers.IO) {
+        seed()
+        sample(21)
+        repo.exportJson(uri, null).getOrThrow()
+        val original = backup.readText()
+        val before = rows()
+        val history = dao.netAssetSnapshots()
+        suspend fun reject(change: (JSONObject, JSONObject) -> Unit) {
+            val root = JSONObject(original)
+            change(root, root.getJSONArray("net_asset_snapshots").getJSONObject(0))
+            backup.writeText(root.toString())
+            assertTrue(repo.preview(uri, null).isFailure)
+        }
+        reject { root, _ -> root.put("schema_version", 4) }
+        reject { root, _ -> root.getJSONObject("counts").put("net_asset_snapshots", 0) }
+        reject { root, _ -> root.remove("net_asset_snapshots") }
+        reject { root, row ->
+            root.getJSONArray("net_asset_snapshots").put(row)
+            root.getJSONObject("counts").put("net_asset_snapshots", 2)
+        }
+        reject { _, row -> row.put("net", 23_001) }
+        reject { _, row -> row.put("net", 23_000.1) }
+        reject { _, row -> row.put("fund_total", Long.MAX_VALUE).put("investment_total", 1) }
+        reject { _, row -> row.put("source", "UNKNOWN") }
+        reject { _, row -> row.put("local_date", "2024-02-20") }
+        reject { _, row -> row.put("zone_id", "invalid") }
+        reject { _, row -> row.put("offset_minutes", 0) }
+        reject { root, row -> root.put("exported_at", row.getLong("captured_at") - 1) }
+        reject { root, row ->
+            val future = Instant.parse("2088-08-08T01:02:03Z").toEpochMilli()
+            root.put("exported_at", future)
+            row.put("captured_at", future).put("local_date", "2088-08-08")
+        }
+        assertEquals(before, rows())
+        assertEquals(history, dao.netAssetSnapshots())
+        assertFalse(repo.recoveryState().hasPrevious)
+    }
+
+    @Test fun oldBackupDiscardsOtherLedgerHistoryEvenIfRecordingRestorePointFails() = runBlocking(Dispatchers.IO) {
+        seed()
+        backup.writeText(legacy(4).toString())
+        val incoming = rows()
+        newerLedger()
+        sample(21)
+        val outgoing = rows()
+        val oldPoint = dao.netAssetSnapshots().single()
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("""CREATE TRIGGER fail_record BEFORE INSERT ON net_asset_snapshots
+            WHEN NEW.source = 'RESTORE' BEGIN SELECT RAISE(ABORT, 'stop'); END""")
+        val plan = repo.preview(uri, null).getOrThrow()
+        assertEquals(0, plan.incoming.netAssetSnapshots)
+        assertTrue(repo.restore(plan).getOrThrow().hasPrevious)
+        assertEquals(incoming, rows())
+        assertTrue(dao.netAssetSnapshots().isEmpty())
+        sql.execSQL("DROP TRIGGER fail_record")
+        repo.restore(repo.previewPrevious().getOrThrow()).getOrThrow()
+        assertEquals(outgoing, rows())
+        assertEquals(oldPoint, dao.netAssetSnapshots().first())
+    }
+
     private suspend fun calibrateCash(amount: Long) {
-        val accounts = AccountRepositoryImpl(db.accountDao())
+        val accounts = AccountRepositoryImpl(db)
         val cash = checkNotNull(accounts.getActiveByIdOnce(7))
         accounts.update(cash, cash.copy(balance = amount), "手动对账")
     }
@@ -378,7 +520,8 @@ class BackupRestoreTest {
     @Test fun versionFourPreservesAuditAndPartialPaymentsThroughRestoreAndUndo() = runBlocking(Dispatchers.IO) {
         seedV4()
         val expected = rows()
-        val root = JSONObject(backup.readText())
+        val root = legacy(4)
+        backup.writeText(root.toString())
         assertEquals(4, root.getInt("schema_version"))
         assertEquals(1, root.getJSONObject("counts").getInt("calibrations"))
         val log = root.getJSONArray("calibrations").getJSONObject(0)
@@ -393,7 +536,11 @@ class BackupRestoreTest {
         val plan = repo.preview(uri, null).getOrThrow()
         assertEquals(1, plan.incoming.calibrations)
         assertEquals(2, plan.current.calibrations)
+        assertEquals(0, plan.incoming.netAssetSnapshots)
         repo.restore(plan).getOrThrow()
+        val firstPoint = dao.netAssetSnapshots().single()
+        assertEquals("RESTORE", firstPoint.source)
+        assertEquals(655L, firstPoint.net)
         assertEquals(expected, rows())
         val reopened = repository()
         reopened.restore(reopened.previewPrevious().getOrThrow()).getOrThrow()
@@ -406,7 +553,7 @@ class BackupRestoreTest {
         assertTrue(plan.warnings.any { "不会自动补扣" in it })
         repo.restore(plan).getOrThrow()
         val before = rows()
-        val accounts = AccountRepositoryImpl(db.accountDao())
+        val accounts = AccountRepositoryImpl(db)
         val runner = RoomTransactionRunner(db)
         val recurring = RecurringRepositoryImpl(db.recurringDao())
         val insert = InsertTransactionUseCase(TransactionRepositoryImpl(db.transactionDao()), BalanceAdjuster(accounts), runner)
@@ -429,8 +576,7 @@ class BackupRestoreTest {
         dao.insertTransactions(listOf(dao.transactions().first().copy(id = 27, isDeleted = true, deletedAt = timestamp)))
         val original = rows()
         repo.exportJson(uri, null).getOrThrow()
-        val old = JSONObject(backup.readText()).apply {
-            put("schema_version", 3)
+        val old = legacy(3).apply {
             remove("calibrations")
             getJSONObject("counts").remove("calibrations")
             val transactions = getJSONArray("transactions")
@@ -494,7 +640,7 @@ class BackupRestoreTest {
     @Test fun versionThreeCannotSilentlyDiscardNewerCalibrationOrPaymentFields() = runBlocking(Dispatchers.IO) {
         seedV4()
         val original = rows()
-        val root = JSONObject(backup.readText()).put("schema_version", 3)
+        val root = legacy(3)
         val payments = root.getJSONArray("transactions")
         for (i in 0 until payments.length()) {
             payments.getJSONObject(i).remove("loan_parent_id")

@@ -27,7 +27,7 @@ class LedgerRoomTest {
     private val db = Room.inMemoryDatabaseBuilder(
         InstrumentationRegistry.getInstrumentation().targetContext, AppDatabase::class.java
     ).build()
-    private val accounts = AccountRepositoryImpl(db.accountDao())
+    private val accounts = AccountRepositoryImpl(db)
     private val recurring = RecurringRepositoryImpl(db.recurringDao())
     private val transactions = TransactionRepositoryImpl(db.transactionDao())
     private val runner = RoomTransactionRunner(db)
@@ -85,6 +85,9 @@ class LedgerRoomTest {
         val id = recurring.insert(template)
         val results = listOf(async { execute(date(3)) }, async { execute(date(3)) }).awaitAll().flatten()
         assertEquals(3, results.sumOf { it.posted })
+        val sample = db.backupDao().netAssetSnapshots().single()
+        assertEquals("RECURRING", sample.source)
+        assertEquals(10000L, sample.net)
         assertTrue(execute(date(3)).isEmpty())
         assertEquals((1..3).map(::date), db.backupDao().transactions().map { it.transactionDate })
         assertEquals(7000L, accounts.getByIdOnce(1)!!.balance)
@@ -143,7 +146,9 @@ class LedgerRoomTest {
         val target = checkNotNull(accounts.getByIdOnce(2))
         accounts.update(target, target.copy(balance = 1234_56), "转入户已核对")
         val now = System.currentTimeMillis()
+        val calibrated = db.backupDao().netAssetSnapshots().single()
         assertEquals(0, execute(now).sumOf { it.posted })
+        assertEquals(calibrated, db.backupDao().netAssetSnapshots().single())
         val skipped = checkNotNull(recurring.find(id))
         assertTrue(skipped.isEnabled)
         assertEquals(day(1), skipped.nextDueDate)

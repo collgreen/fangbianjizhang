@@ -40,14 +40,16 @@ class UpgradeSnapshotTest {
     }
     private val name = "upgrade-${UUID.randomUUID()}.db"
     private val source = context.getDatabasePath(name)
-    private val snapshot = File(work, "upgrade-v230/$name")
+    private val snapshot = File(work, "upgrade-v240/$name")
     private val guard = context.getSharedPreferences("schedule_baseline_v220", Context.MODE_PRIVATE)
-    private val newGuard = context.getSharedPreferences("schedule_baseline_v230", Context.MODE_PRIVATE)
+    private val v230Guard = context.getSharedPreferences("schedule_baseline_v230", Context.MODE_PRIVATE)
+    private val newGuard = context.getSharedPreferences("schedule_baseline_v240", Context.MODE_PRIVATE)
     @get:Rule val helper = MigrationTestHelper(instrumentation, AppDatabase::class.java)
 
     @After fun cleanup() {
         context.deleteDatabase(name)
         guard.edit().remove(name).commit()
+        v230Guard.edit().remove(name).commit()
         newGuard.edit().remove(name).commit()
         work.deleteRecursively()
     }
@@ -80,10 +82,12 @@ class UpgradeSnapshotTest {
         }
     }
 
-    @Test fun v1ToV5() = verifyOriginal(1)
-    @Test fun v2ToV5() = verifyOriginal(2)
-    @Test fun v3ToV5() = verifyOriginal(3)
-    @Test fun v4ToV5() = verifyOriginal(4)
+    @Test fun v1ToV6() = verifyOriginal(1)
+    @Test fun v2ToV6() = verifyOriginal(2)
+    @Test fun v3ToV6() = verifyOriginal(3)
+    @Test fun v4ToV6() = verifyOriginal(4)
+
+    @Test fun v5ToV6() = verifyOriginal(5)
 
     private fun verifyOriginal(version: Int) = runBlocking {
         seed(version)
@@ -91,7 +95,7 @@ class UpgradeSnapshotTest {
         withDatabase { db ->
             assertArrayEquals(before, source.readBytes())
             assertArrayEquals(before, File(snapshot, "ledger.db").readBytes())
-            assertEquals(5, db.openHelper.writableDatabase.version)
+            assertEquals(6, db.openHelper.writableDatabase.version)
             assertTrue(db.backupDao().calibrations().isEmpty())
             assertTrue(db.backupDao().templates().single().nextDueDate > 1000L)
             db.openHelper.writableDatabase.execSQL("UPDATE accounts SET balance=122456")
@@ -184,17 +188,17 @@ class UpgradeSnapshotTest {
     private val v220 = File(work, "upgrade-v220/$name")
     private val oldCutoff = 12345L
 
-    private fun v220Manifest(database: ByteArray? = null): File {
-        assertTrue(v220.mkdirs())
+    private fun previousManifest(database: ByteArray? = null, directory: File = v220): File {
+        assertTrue(directory.mkdirs())
         val files = JSONObject()
         val info = JSONObject().put("cutoff", oldCutoff).put("files", files)
         if (database != null) {
-            File(v220, "ledger.db").writeBytes(database)
+            File(directory, "ledger.db").writeBytes(database)
             val digest = MessageDigest.getInstance("SHA-256").digest(database)
             files.put("ledger.db", Base64.encodeToString(digest, Base64.NO_WRAP))
             info.put("capturedAt", oldCutoff + 1)
         }
-        return File(v220, "manifest.json").apply { writeText(info.toString()) }
+        return File(directory, "manifest.json").apply { writeText(info.toString()) }
     }
 
     private suspend fun assertBoundary(db: AppDatabase, alreadyGuarded: Boolean = false) {
@@ -213,15 +217,15 @@ class UpgradeSnapshotTest {
         assertTrue(db.backupDao().calibrations().isEmpty())
     }
 
-    @Test fun freshV220InstallWithoutGuardKeepsNormalOverduePeriodsWhenUpgradingToV5() = runBlocking {
+    @Test fun freshV220InstallWithoutGuardKeepsNormalOverduePeriodsWhenUpgradingToV6() = runBlocking {
         seed(4, boundaryCases = true)
-        val manifest = v220Manifest()
+        val manifest = previousManifest()
         val previous = manifest.readBytes()
         val original = source.readBytes()
         assertFalse(guard.contains(name))
         repeat(2) {
             withDatabase { db ->
-                assertEquals(5, db.openHelper.writableDatabase.version)
+                assertEquals(6, db.openHelper.writableDatabase.version)
                 assertBoundary(db)
                 assertEquals(123456L, db.backupDao().accounts().first().balance)
             }
@@ -234,7 +238,7 @@ class UpgradeSnapshotTest {
     @Test fun interruptedV220UpgradeUsesOriginalCutoffOnlyOnceAndPreservesBothSnapshots() = runBlocking {
         seed(4, boundaryCases = true)
         val original = source.readBytes()
-        val manifest = v220Manifest(original)
+        val manifest = previousManifest(original)
         val previous = manifest.readBytes()
         assertFalse(guard.contains(name))
         repeat(2) {
@@ -250,7 +254,7 @@ class UpgradeSnapshotTest {
     @Test fun completedV220UpgradeRetainsDistinctSnapshotsOfBothLedgers() = runBlocking {
         seed(4, boundaryCases = true)
         val original = source.readBytes()
-        val manifest = v220Manifest(original)
+        val manifest = previousManifest(original)
         val previous = manifest.readBytes()
         assertTrue(guard.edit().putLong(name, oldCutoff).commit())
         SQLiteDatabase.openDatabase(source.path, null, SQLiteDatabase.OPEN_READWRITE).use {
@@ -275,5 +279,28 @@ class UpgradeSnapshotTest {
         assertArrayEquals(original, File(v220, "ledger.db").readBytes())
         assertArrayEquals(previous, manifest.readBytes())
         assertArrayEquals(latest, File(snapshot, "ledger.db").readBytes())
+    }
+
+    @Test fun v230FreshInstallRetainsFirstCutoff() = verifyV230(fresh = true, completed = false)
+    @Test fun v230InterruptedUpgradeRetainsFirstCutoff() = verifyV230(fresh = false, completed = false)
+    @Test fun v230CompletedUpgradeRetainsFirstCutoff() = verifyV230(fresh = false, completed = true)
+
+    private fun verifyV230(fresh: Boolean, completed: Boolean) = runBlocking {
+        seed(5, boundaryCases = true)
+        val v230 = File(work, "upgrade-v230/$name")
+        val before = source.readBytes()
+        val manifest = previousManifest(if (fresh) null else before, v230)
+        val previous = manifest.readBytes()
+        if (completed) assertTrue(v230Guard.edit().putLong(name, oldCutoff).commit())
+        repeat(2) {
+            withDatabase { db ->
+                assertBoundary(db)
+                assertEquals(123456L, db.backupDao().accounts().first().balance)
+                assertEquals(completed, v230Guard.contains(name))
+            }
+            assertArrayEquals(previous, manifest.readBytes())
+            assertArrayEquals(before, File(snapshot, "ledger.db").readBytes())
+            if (!fresh) assertArrayEquals(before, File(v230, "ledger.db").readBytes())
+        }
     }
 }

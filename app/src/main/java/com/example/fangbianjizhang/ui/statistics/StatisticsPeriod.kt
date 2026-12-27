@@ -4,13 +4,13 @@ import com.example.fangbianjizhang.data.local.db.dao.CategoryTotal
 import com.example.fangbianjizhang.domain.model.BudgetHistory
 import com.example.fangbianjizhang.domain.model.BudgetMode
 import com.example.fangbianjizhang.domain.model.EffectiveBudget
-import com.example.fangbianjizhang.domain.repository.DailySummary
 import com.example.fangbianjizhang.util.DateUtils
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.time.temporal.ChronoUnit
 
 enum class PeriodType(val label: String) { MONTH("月度"), YEAR("年度"), CUSTOM("自定义") }
 
@@ -67,12 +67,32 @@ internal fun expenseCategories(categories: List<CategoryTotal>, fee: Long): List
     if (fee == 0L) categories
     else (categories + CategoryTotal(-2, "转账手续费", "", fee)).sortedByDescending { it.total }
 
-data class MonthTotals(val month: Int, val income: Long, val expense: Long)
+internal data class ComparisonPeriod(
+    val label: String,
+    val dates: ClosedRange<LocalDate>,
+    val adjustedLeapDay: Boolean = false
+)
 
-internal fun annualTrend(days: List<DailySummary>, zone: ZoneId): List<MonthTotals> {
-    val byMonth = days.groupBy { Instant.ofEpochMilli(it.dayTimestamp).atZone(zone).monthValue }
-    return (1..12).map { month ->
-        val entries = byMonth[month].orEmpty()
-        MonthTotals(month, entries.sumOf { it.totalIncome }, entries.sumOf { it.totalExpense })
+/** 年报的上期就是去年；整月取自然月，其他自定义区间取此前等长的日历日。 */
+internal fun StatisticsPeriod.comparisons(): List<ComparisonPeriod> {
+    val first = dates.start
+    val last = dates.endInclusive
+    val wholeMonths = first.dayOfMonth == 1 && last.dayOfMonth == last.lengthOfMonth()
+    val previous = if (wholeMonths) {
+        first.minusMonths(ChronoUnit.MONTHS.between(first, last.plusDays(1)))
+    } else {
+        first.minusDays(ChronoUnit.DAYS.between(first, last) + 1)
+    }
+    val priorYear = first.minusYears(1)..(if (wholeMonths) last.plusDays(1).minusYears(1).minusDays(1)
+        else last.minusYears(1))
+    val year = ComparisonPeriod(
+        "同比", priorYear,
+        first.dayOfMonth != priorYear.start.dayOfMonth || last.dayOfMonth == 29 && last.monthValue == 2
+    )
+    val prior = previous..first.minusDays(1)
+    return when {
+        prior == priorYear -> listOf(year)
+        priorYear.endInclusive >= first -> listOf(ComparisonPeriod("环比", prior))
+        else -> listOf(ComparisonPeriod("环比", prior), year)
     }
 }

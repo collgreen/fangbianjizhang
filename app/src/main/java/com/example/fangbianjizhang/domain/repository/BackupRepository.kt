@@ -8,7 +8,8 @@ data class LedgerCounts(
     val transactions: Int,
     val budgets: Int,
     val templates: Int,
-    val calibrations: Int = 0
+    val calibrations: Int = 0,
+    val netAssetSnapshots: Int = 0
 )
 
 data class RestoreScheduleChange(val name: String, val due: Long, val next: Long)

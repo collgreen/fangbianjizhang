@@ -2,6 +2,7 @@ package com.example.fangbianjizhang.domain.usecase.transaction
 
 import com.example.fangbianjizhang.domain.model.Transaction
 import com.example.fangbianjizhang.domain.repository.TransactionRepository
+import com.example.fangbianjizhang.domain.repository.SnapshotSource
 import com.example.fangbianjizhang.domain.repository.TransactionRunner
 import com.example.fangbianjizhang.domain.service.BalanceAdjuster
 import javax.inject.Inject
@@ -36,6 +37,7 @@ class UpdateTransactionUseCase @Inject constructor(
                 val split = balanceAdjuster.apply(edited)
                 transactionRepo.update(edited.copy(usedPart = split?.usedPart, installmentPart = split?.installmentPart,
                     calibrationId = transactionRepo.calibrationId(edited.accountId, edited.targetAccountId)))
+                runner.requestSnapshot(SnapshotSource.EDIT)
             }
         }
     }

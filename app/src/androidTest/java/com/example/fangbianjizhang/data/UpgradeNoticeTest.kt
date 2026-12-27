@@ -34,7 +34,7 @@ class UpgradeNoticeTest {
     }
     private val name = "notice-${UUID.randomUUID()}.db"
     private val notice = UpgradeNotice(context, name)
-    private val prefs = context.getSharedPreferences("schedule_baseline_v230", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("schedule_baseline_v240", Context.MODE_PRIVATE)
     private val previous = context.getSharedPreferences("schedule_baseline_v220", Context.MODE_PRIVATE)
 
     @get:Rule val helper = MigrationTestHelper(instrumentation, AppDatabase::class.java)
@@ -73,7 +73,7 @@ class UpgradeNoticeTest {
         val temp = File(noticeFile.path + ".tmp")
         check(temp.mkdir()) // 让文件写入失败，不依赖模拟器剩余空间。
         val room = Room.databaseBuilder(context, AppDatabase::class.java, name)
-            .addMigrations(AppDatabase.MIGRATION_4_5).build()
+            .addMigrations(AppDatabase.MIGRATION_4_5, AppDatabase.MIGRATION_5_6).build()
         try {
             val sql = room.openHelper.writableDatabase
             assertTrue(runCatching { UpgradeScheduleGuard(context, name).onOpen(sql) }.isFailure)

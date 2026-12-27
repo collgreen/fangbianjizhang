@@ -1,11 +1,21 @@
 package com.example.fangbianjizhang.data.repository
 
+import com.example.fangbianjizhang.data.local.db.exactNet
+import com.example.fangbianjizhang.domain.repository.SnapshotSource
 import com.example.fangbianjizhang.domain.model.AccountType
 import com.example.fangbianjizhang.domain.model.AccountSubType
 import com.example.fangbianjizhang.domain.model.CategoryType
 import com.example.fangbianjizhang.domain.model.Frequency
 import com.example.fangbianjizhang.domain.model.TransactionType
+import java.time.Instant
 import java.time.YearMonth
+import java.time.ZoneId
+
+internal fun LedgerSnapshot.checkSnapshotTimes(now: Long) {
+    require(netAssetSnapshots.all { it.capturedAt in 1..minOf(now, exportedAt) }) {
+        "净资产快照时间晚于备份或设备当前时间，请核对日期和设备时钟"
+    }
+}
 
 /** 在修改数据库之前检查闭合引用；名称相同不是同一记录，已删除也不等于不存在。 */
 internal fun LedgerSnapshot.validate(): List<String> {
@@ -15,6 +25,18 @@ internal fun LedgerSnapshot.validate(): List<String> {
             "$label 的 ID 缺失、重复或无效，请检查原备份"
         }
         return index
+    }
+    checkSnapshotTimes(System.currentTimeMillis())
+    val dates = mutableSetOf<String>()
+    netAssetSnapshots.forEach { row ->
+        val time = Instant.ofEpochMilli(row.capturedAt).atZone(ZoneId.of(row.zoneId))
+        require(row.localDate == time.toLocalDate().toString() && row.offsetMinutes == time.offset.totalSeconds / 60 &&
+            dates.add(row.localDate) && SnapshotSource.entries.any { it.name == row.source }) {
+            "净资产快照日期、时区或来源无效，或同日有多条记录"
+        }
+        require(row.net == exactNet(row.fundTotal, row.investmentTotal, row.creditUsedTotal, row.loanRemainingTotal)) {
+            "净资产快照分项与合计不符"
+        }
     }
     val accountsById = accounts.index("账户") { it.id }
     val categoriesById = categories.index("分类") { it.id }

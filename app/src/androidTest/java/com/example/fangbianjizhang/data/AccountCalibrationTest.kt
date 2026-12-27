@@ -17,7 +17,7 @@ import org.junit.Test
 class AccountCalibrationTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java).build()
-    private val repo = AccountRepositoryImpl(db.accountDao())
+    private val repo = AccountRepositoryImpl(db)
     private val cash = Account(name = "现金", type = AccountType.FUND, subType = AccountSubType.BANK_CARD,
         balance = 123456, icon = "", createdAt = 1)
 

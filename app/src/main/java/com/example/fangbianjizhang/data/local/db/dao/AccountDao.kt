@@ -9,6 +9,7 @@ import com.example.fangbianjizhang.data.local.db.entity.CalibrationEntity
 import com.example.fangbianjizhang.data.mapper.toDomain
 import com.example.fangbianjizhang.domain.model.Account
 import com.example.fangbianjizhang.domain.model.changesTo
+import com.example.fangbianjizhang.domain.repository.NetAsset
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -52,7 +53,7 @@ interface AccountDao {
 
     /** 在同一写事务中核对打开表单时的原值，拒绝陈旧输入、软删除和重复提交。 */
     @Transaction
-    suspend fun edit(expected: Account, next: Account, reason: String?) {
+    suspend fun edit(expected: Account, next: Account, reason: String?): Boolean {
         val current = getByIdOnce(expected.id)?.takeUnless { it.isDeleted }?.toDomain()
         check(current == expected) { "账户已变动，请重新打开后核对金额" }
         val now = System.currentTimeMillis()
@@ -69,12 +70,13 @@ interface AccountDao {
             expected.billDay != next.billDay || expected.repaymentDay != next.repaymentDay) {
             editSettings(next.id, next.name, next.totalLimit, next.monthlyPayment, next.billDay, next.repaymentDay, now)
         }
+        return changes.isNotEmpty()
     }
 
     @Transaction
-    suspend fun softDelete(id: Long, now: Long) {
+    suspend fun softDelete(id: Long, now: Long): Boolean {
         disableRelatedTemplates(id, now)
-        markDeleted(id, now)
+        return markDeleted(id, now) == 1
     }
 
     @Query("""UPDATE recurring_templates SET is_enabled = 0, updated_at = :now
@@ -82,7 +84,7 @@ interface AccountDao {
     suspend fun disableRelatedTemplates(id: Long, now: Long)
 
     @Query("UPDATE accounts SET is_deleted = 1, deleted_at = :now WHERE id = :id AND is_deleted = 0")
-    suspend fun markDeleted(id: Long, now: Long)
+    suspend fun markDeleted(id: Long, now: Long): Int
 
     @Query("UPDATE accounts SET balance = balance + :delta, updated_at = :now WHERE id = :id")
     suspend fun updateBalance(id: Long, delta: Long, now: Long)
@@ -99,15 +101,16 @@ interface AccountDao {
     @Query("SELECT * FROM accounts WHERE is_deleted = 0")
     suspend fun getAllActiveList(): List<AccountEntity>
 
-    @Query("SELECT COALESCE(SUM(balance), 0) FROM accounts WHERE type = 'FUND' AND is_deleted = 0 AND include_in_total = 1")
-    fun getFundTotal(): Flow<Long>
+    @Query(NET_ASSET_SQL)
+    fun getNetAsset(): Flow<NetAsset>
 
-    @Query("SELECT COALESCE(SUM(balance), 0) FROM accounts WHERE type = 'INVESTMENT' AND is_deleted = 0 AND include_in_total = 1")
-    fun getInvestmentTotal(): Flow<Long>
-
-    @Query("SELECT COALESCE(SUM(COALESCE(used_amount, 0) + COALESCE(installment_amount, 0)), 0) FROM accounts WHERE type = 'CREDIT' AND is_deleted = 0")
-    fun getCreditUsedTotal(): Flow<Long>
-
-    @Query("SELECT COALESCE(SUM(COALESCE(total_loan, 0) - COALESCE(already_paid, 0)), 0) FROM accounts WHERE type = 'LOAN' AND is_deleted = 0")
-    fun getLoanRemainingTotal(): Flow<Long>
+    companion object {
+        // 展示与历史共用这一条查询。只有资金和投资受 include_in_total 控制。
+        const val NET_ASSET_SQL = """SELECT
+            COALESCE(SUM(CASE WHEN type='FUND' AND include_in_total=1 THEN balance END),0) AS fundTotal,
+            COALESCE(SUM(CASE WHEN type='INVESTMENT' AND include_in_total=1 THEN balance END),0) AS investmentTotal,
+            COALESCE(SUM(CASE WHEN type='CREDIT' THEN COALESCE(used_amount,0)+COALESCE(installment_amount,0) END),0) AS creditUsedTotal,
+            COALESCE(SUM(CASE WHEN type='LOAN' THEN COALESCE(total_loan,0)-COALESCE(already_paid,0) END),0) AS loanRemainingTotal
+            FROM accounts WHERE is_deleted=0"""
+    }
 }

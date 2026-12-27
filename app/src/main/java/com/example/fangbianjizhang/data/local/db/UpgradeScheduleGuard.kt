@@ -9,7 +9,7 @@ import com.example.fangbianjizhang.domain.usecase.recurring.RecurringSchedule
 /** 直升用户沿用首次保护，已通过 2.2.0 的用户继续正常补记。即使 Worker 先开库，也只跳过安装前的旧期，不写流水。 */
 internal class UpgradeScheduleGuard(private val context: Context, private val name: String) : RoomDatabase.Callback() {
     override fun onOpen(db: SupportSQLiteDatabase) {
-        val prefs = context.getSharedPreferences("schedule_baseline_v230", Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences("schedule_baseline_v240", Context.MODE_PRIVATE)
         // 旧标记只提供历史截止点，不能代替本次检查：旧备份可能重新带回截止点之前的排期。
         if (prefs.contains(name) || !UpgradeSnapshot.exists(context, name)) return
         val installedAt = UpgradeSnapshot.cutoff(context, name)

@@ -4,8 +4,9 @@ import com.example.fangbianjizhang.data.local.db.dao.CategoryTotal
 import com.example.fangbianjizhang.domain.model.Budget
 import com.example.fangbianjizhang.domain.model.BudgetHistory
 import com.example.fangbianjizhang.domain.model.BudgetMode
-import com.example.fangbianjizhang.domain.repository.DailySummary
+import com.example.fangbianjizhang.data.local.db.dao.ReportEntry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.Instant
 import java.time.LocalDate
@@ -57,15 +58,87 @@ class StatisticsPeriodTest {
     @Test
     fun `trend uses local month and moves edited expenses without dropping zero months`() {
         val midnight = Instant.parse("2026-02-01T08:00:00Z").toEpochMilli()
-        val expense = DailySummary(midnight - 1, 12_00, 0, emptyList())
-        val income = DailySummary(midnight, 0, 50_00, emptyList())
-        val initial = annualTrend(listOf(expense, income), la)
+        val expense = ReportEntry(midnight - 1, "EXPENSE", 12_00, 1, "餐饮", "")
+        val income = ReportEntry(midnight, "INCOME", 50_00, 2, "工资", "")
+        val year = period.copy(type = PeriodType.YEAR)
+        val initial = year.report(listOf(expense, income)).trend
         assertEquals(12, initial.size)
-        assertEquals(MonthTotals(1, 0, 12_00), initial.first())
-        assertEquals(MonthTotals(2, 50_00, 0), initial[1])
-        val edited = annualTrend(listOf(expense.copy(dayTimestamp = midnight, totalExpense = 20_00)), la)
-        assertEquals(MonthTotals(1, 0, 0), edited.first())
-        assertEquals(MonthTotals(2, 0, 20_00), edited[1])
-        assertEquals(0L, edited.sumOf { it.income })
+        assertEquals(12_00L, initial.first().totals.expense)
+        assertEquals(0L, initial.first().totals.income)
+        assertEquals(50_00L, initial[1].totals.income)
+        assertEquals(0L, initial[1].totals.expense)
+        val edited = year.report(listOf(expense.copy(timestamp = midnight, amount = 20_00))).trend
+        assertEquals(0L, edited.first().totals.expense)
+        assertEquals(20_00L, edited[1].totals.expense)
+        assertEquals(0L, edited.sumOf { it.totals.income })
+    }
+
+    @Test
+    fun `comparisons use whole months across years and leap days`() {
+        val january = period.copy(month = YearMonth.of(2025, 1)).comparisons()
+        assertEquals(LocalDate.of(2024, 12, 1)..LocalDate.of(2024, 12, 31), january.first().dates)
+        assertEquals(LocalDate.of(2024, 1, 1)..LocalDate.of(2024, 1, 31), january.last().dates)
+        val feb = period.copy(month = YearMonth.of(2025, 2)).comparisons()
+        assertEquals(LocalDate.of(2024, 2, 29), feb.last().dates.endInclusive)
+        val leap = LocalDate.of(2024, 2, 29)
+        val day = period.copy(type = PeriodType.CUSTOM, custom = leap..leap).comparisons()
+        assertEquals(leap.minusDays(1)..leap.minusDays(1), day.first().dates)
+        assertEquals(LocalDate.of(2023, 2, 28), day.last().dates.start)
+        assertTrue(day.last().adjustedLeapDay)
+        val lastYear = period.copy(type = PeriodType.YEAR).comparisons().single()
+        assertEquals(LocalDate.of(2025, 1, 1)..LocalDate.of(2025, 12, 31), lastYear.dates)
+    }
+
+    @Test
+    fun `custom periods use calendar days across DST and avoid overlapping year comparisons`() {
+        val start = LocalDate.of(2026, 3, 9)
+        val selected = period.copy(type = PeriodType.CUSTOM, custom = start..start.plusDays(1))
+        val comparison = selected.comparisons().first()
+        assertEquals(start.minusDays(2)..start.minusDays(1), comparison.dates)
+        val prior = ReportEntry(selected.bounds.first - 1, "EXPENSE", 1, -1, "未分类", "")
+        val result = selected.report(listOf(prior, prior.copy(timestamp = selected.bounds.first, amount = 5)))
+        assertEquals(1L, result.comparisons.first().totals.expense)
+        assertEquals(5L, result.current.expense)
+        assertTrue(result.comparisons.last().totals.empty)
+        assertEquals("环比", selected.copy(custom = start..start.plusYears(2)).comparisons().single().label)
+    }
+
+    @Test
+    fun `income expenses and categories reconcile to cents by day month and year`() {
+        val month = period.copy(month = YearMonth.of(2024, 2))
+        val start = month.bounds.first
+        val last = month.bounds.second
+        val expense = ReportEntry(start, "EXPENSE", 30_01, 1, "餐饮", "")
+        val rows = listOf(
+            expense, expense.copy(timestamp = last, amount = 3_02),
+            ReportEntry(last, "TRANSFER", 1, -1, "未分类", ""),
+            ReportEntry(last, "INCOME", 100_05, -1, "未分类", ""),
+            expense.copy(timestamp = start - 1, amount = 20_00),
+            expense.copy(timestamp = last + 1, amount = 99_00)
+        )
+        val report = month.report(rows)
+        assertEquals(29, report.trend.size)
+        assertEquals(20_00L, report.comparisons.first().totals.expense)
+        assertEquals(33_04L, report.current.expense)
+        assertEquals(100_05L, report.current.income)
+        assertEquals(3_03L, report.trend.last().totals.expense)
+        assertEquals(1L, report.current.categoryAmount(StatType.EXPENSE, -2))
+        assertEquals(33_03L, report.trend.sumOf { it.totals.categoryAmount(StatType.EXPENSE, 1) })
+        assertEquals(report.current.expense, report.trend.sumOf { it.totals.expense })
+        assertEquals(report.current.income, report.trend.sumOf { it.totals.income })
+        val year = month.copy(type = PeriodType.YEAR).report(rows)
+        assertEquals(report.current, year.trend[1].totals)
+        assertEquals(152_04L, year.current.expense)
+    }
+
+    @Test
+    fun `change distinguishes missing and zero and rounds without losing direction`() {
+        assertEquals("— 对比期无收支记录", changeLabel(100, 0, true))
+        assertEquals("— 本期无收支记录", changeLabel(0, 100, false, currentEmpty = true))
+        assertEquals("— 基数为零", changeLabel(100, 0, false))
+        assertEquals("减 100.0%", changeLabel(0, 1, false))
+        assertEquals("持平", changeLabel(10, 10, false))
+        assertEquals("增 33.3%", changeLabel(4, 3, false))
+        assertEquals("增 <0.1%", changeLabel(100_01, 100_00, false))
     }
 }

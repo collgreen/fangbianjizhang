@@ -34,6 +34,16 @@ data class CategoryTotal(
     val total: Long
 )
 
+/** 报表只读取计入收支的金额和一级分类。TRANSFER 的 amount 在查询中已替换为手续费。 */
+data class ReportEntry(
+    val timestamp: Long,
+    val type: String,
+    val amount: Long,
+    val categoryId: Long,
+    val categoryName: String,
+    val categoryIcon: String
+)
+
 /** 转账按流向（转出账户 → 转入账户）聚合 */
 data class TransferFlowStat(
     val from_account_id: Long,
@@ -121,6 +131,25 @@ interface TransactionDao {
         ORDER BY total DESC
     """)
     fun getCategoryStats(start: Long, end: Long, type: String): Flow<List<CategoryTotal>>
+
+    /** 同一查询覆盖本期和两个对比期，重叠的区间只读取一次。日历日由报表按所选时区划分。 */
+    @Query("""
+        SELECT t.transaction_date AS timestamp, t.type,
+               CASE WHEN t.type = 'TRANSFER' THEN t.fee ELSE t.amount END AS amount,
+               COALESCE(pc.id, -1) AS categoryId, COALESCE(pc.name, '未分类') AS categoryName,
+               COALESCE(pc.icon, '❓') AS categoryIcon
+        FROM transactions t
+        LEFT JOIN categories c ON t.category_id = c.id
+        LEFT JOIN categories pc ON COALESCE(c.parent_id, c.id) = pc.id
+        WHERE t.is_deleted = 0
+          AND (t.type IN ('INCOME','EXPENSE') OR (t.type = 'TRANSFER' AND t.fee > 0))
+          AND (t.transaction_date BETWEEN :start AND :end
+            OR t.transaction_date BETWEEN :previousStart AND :previousEnd
+            OR t.transaction_date BETWEEN :yearStart AND :yearEnd)
+    """)
+    fun getReportEntries(
+        start: Long, end: Long, previousStart: Long, previousEnd: Long, yearStart: Long, yearEnd: Long
+    ): Flow<List<ReportEntry>>
 
     /** 子分类统计；直接记在父分类上的交易以"直接记录"行展示，保证子项合计 = 父项合计 */
     @Query("""
