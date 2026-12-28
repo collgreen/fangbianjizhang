@@ -4,14 +4,19 @@ import com.example.fangbianjizhang.data.local.datastore.RecordShortcuts
 import java.security.MessageDigest
 import android.content.Context
 import android.net.Uri
+import androidx.sqlite.db.SimpleSQLiteQuery
 import com.example.fangbianjizhang.data.local.datastore.PreferencesManager
 import com.example.fangbianjizhang.data.local.db.AppDatabase
 import com.example.fangbianjizhang.data.local.db.UpgradeSnapshot
 import com.example.fangbianjizhang.data.local.db.dao.BackupDao
 import com.example.fangbianjizhang.data.local.db.dao.TransactionDao
+import com.example.fangbianjizhang.data.local.db.entity.ScheduleCutoff
 import com.example.fangbianjizhang.domain.model.Frequency
 import com.example.fangbianjizhang.domain.model.TransactionType
+import com.example.fangbianjizhang.domain.repository.AutoBackupFrequency
+import com.example.fangbianjizhang.domain.repository.AutoBackupState
 import com.example.fangbianjizhang.domain.repository.BackupRepository
+import com.example.fangbianjizhang.domain.repository.LedgerCheck
 import com.example.fangbianjizhang.domain.repository.RecoveryState
 import com.example.fangbianjizhang.domain.repository.RestorePlan
 import com.example.fangbianjizhang.domain.repository.RestoreScheduleChange
@@ -19,10 +24,13 @@ import com.example.fangbianjizhang.domain.repository.SnapshotSource
 import com.example.fangbianjizhang.domain.repository.TransactionRunner
 import com.example.fangbianjizhang.domain.usecase.recurring.RecurringSchedule
 import com.example.fangbianjizhang.util.AmountFormatter
+import com.example.fangbianjizhang.worker.AutoBackupSchedule
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -40,14 +48,22 @@ import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 import javax.inject.Inject
 
-class BackupRepositoryImpl @Inject constructor(
-    @ApplicationContext private val context: Context,
+class BackupRepositoryImpl internal constructor(
+    private val context: Context,
     private val dao: BackupDao,
     private val transactionDao: TransactionDao,
     private val prefs: PreferencesManager,
-    private val runner: TransactionRunner
+    private val runner: TransactionRunner,
+    automaticFiles: Lazy<AutoBackupFiles>
 ) : BackupRepository {
+    @Inject constructor(@ApplicationContext context: Context, dao: BackupDao, transactionDao: TransactionDao,
+        prefs: PreferencesManager, runner: TransactionRunner) : this(context, dao, transactionDao, prefs, runner,
+        lazy { AutoBackupFiles(File(context.noBackupFilesDir, "ledger-auto-backup")) })
+
     private val mutex = Mutex()
+    private val automatic by automaticFiles
+    private val revision = MutableStateFlow(0L)
+    override val autoBackupRevision = revision.asStateFlow()
     private val copies by lazy { RecoveryFiles(File(context.noBackupFilesDir, "ledger-recovery")) }
 
     private suspend fun <T> onIo(block: suspend () -> T): Result<T> = withContext(Dispatchers.IO) {
@@ -65,7 +81,75 @@ class BackupRepositoryImpl @Inject constructor(
         calibrations = dao.calibrations(), netAssetSnapshots = dao.netAssetSnapshots()
     )
 
+    override suspend fun checkLedger(): LedgerCheck = onIo {
+        // 和恢复共用互斥及事务队列。只读同一时点的各表，不请求采样、不导出副本。
+        val (data, cutoffs) = runner {
+            if (dao.storageCheck(SimpleSQLiteQuery("PRAGMA quick_check(1)")).singleOrNull() != "ok") {
+                return@runner null
+            }
+            snapshot() to dao.cutoffs()
+        } ?: return@onIo LedgerCheck.STORAGE_ERROR
+
+        // 软删除的模板仍可有保护点。校准或恢复后，下期早于保护点也是正常状态。
+        val templates = data.templates.mapTo(hashSetOf()) { it.id }
+        if (cutoffs.any { it.templateId !in templates || it.protectedThrough <= 0 }) {
+            return@onIo LedgerCheck.INVALID_CUTOFF
+        }
+        val warnings = try {
+            data.validate()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return@onIo LedgerCheck.INVALID_RECORD
+        }
+        // 本机快照总有偏好，唯一兼容提示为旧还款已用和分期均未记录。
+        if (warnings.isEmpty()) LedgerCheck.OK else LedgerCheck.LEGACY_REPAYMENT
+    }.getOrDefault(LedgerCheck.UNAVAILABLE)
+
+    override suspend fun autoBackupState(): AutoBackupState = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            automatic.state(AutoBackupSchedule.frequency(context), AutoBackupSchedule.lastError(context))
+        }
+    }
+
+    override suspend fun setAutoBackupFrequency(frequency: AutoBackupFrequency): Result<Unit> = onIo {
+        try {
+            AutoBackupSchedule.reconcile(context, frequency)
+        } finally {
+            revision.value++
+        }
+    }
+
+    override suspend fun createAutoBackup(): Result<Unit> = saveAutomatic(null)
+
+    override suspend fun runScheduledBackup(frequency: AutoBackupFrequency): Result<Unit> = saveAutomatic(frequency)
+
+    private suspend fun saveAutomatic(expected: AutoBackupFrequency?): Result<Unit> = onIo {
+        if (expected != null && (expected == AutoBackupFrequency.OFF ||
+                AutoBackupSchedule.frequency(context) != expected)) return@onIo
+        try {
+            // 与记账共用 Room 的事务队列。耗时的写文件和回读不占用数据库事务。
+            val data = runner { snapshot() }
+            automatic.publish(data)
+            AutoBackupSchedule.record(context, null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val message = (e as? AutoBackupProblem)?.message ?: "本机备份失败，请检查存储空间及账本状态"
+            AutoBackupSchedule.record(context, message)
+            if (e is AutoBackupProblem) throw e
+            throw AutoBackupProblem(message, cause = e)
+        } finally {
+            revision.value++
+        }
+    }
+
+    override suspend fun previewAutoBackup(id: String): Result<RestorePlan> = onIo {
+        planFor(automatic.read(id))
+    }
+
     override suspend fun exportJson(outputUri: Uri, password: String?): Result<Unit> = onIo {
+        require(password == null || password.isNotBlank()) { "备份密码不能为空" }
         val snapshot = runner { snapshot() }
         snapshot.validate()
         val json = BackupJson.encode(snapshot)
@@ -78,6 +162,7 @@ class BackupRepositoryImpl @Inject constructor(
     private class Plan(
         val before: LedgerSnapshot,
         val data: LedgerSnapshot,
+        val cutoffs: List<ScheduleCutoff>,
         override val upgradeSchedule: List<RestoreScheduleChange>? = null
     ) : RestorePlan {
         override val current = before.counts
@@ -86,19 +171,20 @@ class BackupRepositoryImpl @Inject constructor(
         override val warnings = data.validate() + if (upgradeSchedule == null && data.templates.any {
             it.isEnabled && !it.isDeleted && it.nextDueDate <= System.currentTimeMillis()
         }) listOf("恢复前已到期的定期扣款不会自动补扣，请核对后按需手动补记。") else emptyList()
+        override val differences = restoreDifferences(before, data)
         var confirmed = false
     }
 
     override suspend fun preview(inputUri: Uri, password: String?): Result<RestorePlan> = onIo {
         val bytes = context.contentResolver.openInputStream(inputUri)?.use { readBytesLimited(it) }
             ?: error("无法打开备份文件")
-        val json = if (password == null) String(bytes, Charsets.UTF_8) else decrypt(bytes, password)
+        val json = if (password == null) bytes.decodeToString(throwOnInvalidSequence = true) else decrypt(bytes, password)
         prepare(json)
     }
 
     override suspend fun previewPrevious(): Result<RestorePlan> = onIo {
         val file = copies.latest() ?: error("没有可恢复的本机副本")
-        val plan = prepare(file.inputStream().use { String(readBytesLimited(it), Charsets.UTF_8) })
+        val plan = prepare(file.inputStream().use { readBytesLimited(it).decodeToString(throwOnInvalidSequence = true) })
         val expected = copies.expectedBaseline(file)
         check(if (expected == null) plan.before.calibrations.isEmpty() else expected == baseline(plan.before)) {
             "恢复后又手动校准过账户，不能撤销恢复。请先导出当前账本并核对。"
@@ -128,7 +214,7 @@ class BackupRepositoryImpl @Inject constructor(
             LedgerSnapshot(source.accounts(), source.categories(), source.transactions(), source.budgets(),
                 templates, preferences, capturedAt, source.calibrations(), source.netAssetSnapshots())
         }
-        Plan(runner { snapshot() }, incoming, changes)
+        planFor(incoming, changes)
     }
 
     private fun baseline(data: LedgerSnapshot): String {
@@ -137,9 +223,12 @@ class BackupRepositoryImpl @Inject constructor(
         return android.util.Base64.encodeToString(hash, android.util.Base64.NO_WRAP)
     }
 
-    private suspend fun prepare(json: String): Plan {
-        val incoming = BackupJson.decode(json)
-        return Plan(runner { snapshot() }, incoming)
+    private suspend fun prepare(json: String): Plan = planFor(BackupJson.decode(json))
+
+    private suspend fun planFor(data: LedgerSnapshot, changes: List<RestoreScheduleChange>? = null): Plan {
+        // 截止点只参与本机确认前重验，不写入备份，也不采用外部文件提供的截止点。
+        val (before, cutoffs) = runner { snapshot() to dao.cutoffs() }
+        return Plan(before, data, cutoffs, changes)
     }
 
     private fun localState() = copies.state().copy(
@@ -158,6 +247,7 @@ class BackupRepositoryImpl @Inject constructor(
         checkSize(original.size.toLong())
         // 用户已经确认；完成提交和偏好交接，避免退出设置页时只做一半。
         withContext(NonCancellable) {
+            val hasUpgrade = UpgradeSnapshot.exists(context, AppDatabase.DB_NAME)
             val copy = copies.stage(original, plan.data.preferences, baseline(plan.data))
             try {
                 runner {
@@ -165,7 +255,8 @@ class BackupRepositoryImpl @Inject constructor(
                     check(dao.accounts() == before.accounts && dao.categories() == before.categories &&
                         dao.transactions() == before.transactions && dao.templates() == before.templates &&
                         dao.budgets() == before.budgets && dao.calibrations() == before.calibrations &&
-                        dao.netAssetSnapshots() == before.netAssetSnapshots && prefs.snapshot() == before.preferences) {
+                        dao.netAssetSnapshots() == before.netAssetSnapshots && dao.cutoffs() == plan.cutoffs &&
+                        prefs.snapshot() == before.preferences) {
                         "预览后账本或设置已变化，请重新预览"
                     }
                     if (plan.upgradeSchedule != null) {
@@ -182,16 +273,16 @@ class BackupRepositoryImpl @Inject constructor(
                 copies.discard(copy)
                 throw e
             }
-            RecordShortcuts.clear(context)
-            copies.prune(copy)
-            // Room 已提交，偏好失败只能单独重试，不能把账本恢复报成失败。
-            try {
+            // 事务已提交。任一收尾步骤失败都不能跳过其他步骤，或让用户误以为需要再次替换。
+            val cleared = try { RecordShortcuts.clear(context); true } catch (_: Exception) { false }
+            val pruned = try { copies.prune(copy) } catch (_: Exception) { false }
+            val applied = try {
                 prefs.restore(plan.data.preferences)
                 copies.clearPending(copy)
-            } catch (_: Exception) {
-                return@withContext localState().copy(hasPrevious = true, preferencesPending = true)
-            }
-            localState()
+                true
+            } catch (_: Exception) { false }
+            RecoveryState(hasPrevious = true, preferencesPending = !applied, hasUpgradeSnapshot = hasUpgrade,
+                cleanupPending = !cleared || !pruned)
         }
     }
 
@@ -293,10 +384,11 @@ class BackupRepositoryImpl @Inject constructor(
     }
 
     private fun decrypt(data: ByteArray, password: String): String {
-        val isGcm = data.size > GCM_MAGIC.size + 28 &&
+        val isGcm = data.size >= GCM_MAGIC.size &&
             data.copyOfRange(0, GCM_MAGIC.size).contentEquals(GCM_MAGIC)
         return if (isGcm) {
             val base = GCM_MAGIC.size
+            require(data.size >= base + 16 + 12 + 16) { "加密备份不完整" }
             val salt = data.copyOfRange(base, base + 16)
             val iv = data.copyOfRange(base + 16, base + 28)
             val encrypted = data.copyOfRange(base + 28, data.size)
@@ -306,9 +398,10 @@ class BackupRepositoryImpl @Inject constructor(
                 deriveKey(password, salt, GCM_ITERATIONS),
                 GCMParameterSpec(128, iv)
             )
-            String(cipher.doFinal(encrypted))
+            cipher.doFinal(encrypted).decodeToString(throwOnInvalidSequence = true)
         } else {
-            // 旧版 CBC 备份兼容
+            // 旧版 CBC 备份兼容：盐、IV 和至少一个完整数据块。
+            require(data.size >= 48 && (data.size - 32) % 16 == 0) { "旧版加密备份不完整" }
             val salt = data.copyOfRange(0, 16)
             val iv = data.copyOfRange(16, 32)
             val encrypted = data.copyOfRange(32, data.size)
@@ -318,7 +411,7 @@ class BackupRepositoryImpl @Inject constructor(
                 deriveKey(password, salt, LEGACY_ITERATIONS),
                 IvParameterSpec(iv)
             )
-            String(cipher.doFinal(encrypted))
+            cipher.doFinal(encrypted).decodeToString(throwOnInvalidSequence = true)
         }
     }
 
@@ -329,7 +422,6 @@ class BackupRepositoryImpl @Inject constructor(
     }
 
     companion object {
-        private const val MAX_IMPORT_BYTES = 50L * 1024 * 1024
         private val GCM_MAGIC = "FBJZ2".toByteArray(Charsets.US_ASCII)
         /** OWASP 2023 建议 PBKDF2-HmacSHA256 迭代 ≥ 210000 */
         private const val GCM_ITERATIONS = 210_000

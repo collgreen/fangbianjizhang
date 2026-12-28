@@ -3,11 +3,16 @@ package com.example.fangbianjizhang.data.local.db.dao
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
+import androidx.room.RawQuery
+import androidx.sqlite.db.SupportSQLiteQuery
 import com.example.fangbianjizhang.data.local.db.entity.*
 
 /** 仅供整本快照使用。调用方在同一个 Room 事务内读取或替换所有关联表。 */
 @Dao
 interface BackupDao {
+    @RawQuery
+    suspend fun storageCheck(query: SupportSQLiteQuery): List<String>
+
     @Query("SELECT * FROM accounts ORDER BY id")
     suspend fun accounts(): List<AccountEntity>
 
@@ -31,6 +36,9 @@ interface BackupDao {
 
     @Query("DELETE FROM net_asset_snapshots") suspend fun clearNetAssetSnapshots()
     @Insert suspend fun insertNetAssetSnapshots(rows: List<NetAssetSnapshotEntity>)
+
+    @Query("SELECT * FROM schedule_cutoffs ORDER BY template_id")
+    suspend fun cutoffs(): List<ScheduleCutoff>
 
     @Query("DELETE FROM schedule_cutoffs") suspend fun clearCutoffs()
     @Query("""INSERT INTO schedule_cutoffs (template_id,protected_through)

@@ -1,6 +1,5 @@
 package com.example.fangbianjizhang.ui.home
 
-import android.app.DatePickerDialog
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -16,7 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import com.example.fangbianjizhang.ui.privacy.rememberDatePicker
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -135,13 +134,9 @@ private fun FilterDialog(
 
 @Composable
 private fun FilterDate(title: String, value: LocalDate?, onSelect: (LocalDate?) -> Unit) {
-    val context = LocalContext.current
     val date = value ?: LocalDate.now()
     Row(verticalAlignment = Alignment.CenterVertically) {
-        TextButton(onClick = {
-            DatePickerDialog(context, { _, year, month, day -> onSelect(LocalDate.of(year, month + 1, day)) },
-                date.year, date.monthValue - 1, date.dayOfMonth).show()
-        }) { Text("$title：${value ?: "不限"}") }
+        TextButton(onClick = rememberDatePicker(date, onSelect)) { Text("$title：${value ?: "不限"}") }
         if (value != null) IconButton(onClick = { onSelect(null) }) { Icon(Icons.Outlined.Clear, "清除$title") }
     }
 }

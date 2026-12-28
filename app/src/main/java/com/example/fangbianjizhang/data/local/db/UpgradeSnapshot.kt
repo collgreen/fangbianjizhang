@@ -25,6 +25,7 @@ import java.security.MessageDigest
 
 /** 单进程。首次检查在 IO 线程、任何账本连接之前完成；发布后只打开一次性工作副本。 */
 internal object UpgradeSnapshot {
+    const val VERSION = "v250"
     private const val DB = "ledger.db"
     private const val SETTINGS = "settings.preferences_pb"
     private const val MANIFEST = "manifest.json"
@@ -43,12 +44,12 @@ internal object UpgradeSnapshot {
         return path
     }
 
-    private fun directory(context: Context, name: String) = File(context.noBackupFilesDir, "upgrade-v240/$name")
+    private fun directory(context: Context, name: String) = File(context.noBackupFilesDir, "upgrade-$VERSION/$name")
     private fun manifest(dir: File) = JSONObject(File(dir, MANIFEST).readText())
 
     // 新装只有清单，升级中断时可能还没有标记。历史保护时间一旦确定，不因再次升级而移动。
     private fun previousCutoff(context: Context, name: String): Long? {
-        for (version in listOf("v230", "v220")) {
+        for (version in listOf("v240", "v230", "v220")) {
             val guard = context.getSharedPreferences("schedule_baseline_$version", Context.MODE_PRIVATE)
             if (guard.contains(name)) return guard.getLong(name, 0)
             val dir = File(context.noBackupFilesDir, "upgrade-$version/$name")

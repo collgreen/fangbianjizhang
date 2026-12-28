@@ -70,7 +70,9 @@ internal class RecoveryFiles(private val directory: File) {
         file.delete()
     }
 
-    fun prune(keep: File) {
-        generations().filter { it != keep }.forEach(::discard)
+    fun prune(keep: File): Boolean {
+        val old = generations().filter { it != keep }
+        old.forEach(::discard)
+        return old.none { it.exists() || pending(it).exists() || baseline(it).exists() }
     }
 }

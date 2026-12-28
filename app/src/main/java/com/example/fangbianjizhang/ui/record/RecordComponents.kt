@@ -1,6 +1,5 @@
 package com.example.fangbianjizhang.ui.record
 
-import android.app.DatePickerDialog
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.combinedClickable
@@ -19,7 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
+import com.example.fangbianjizhang.ui.privacy.rememberDatePicker
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -28,7 +27,6 @@ import androidx.compose.ui.unit.sp
 import com.example.fangbianjizhang.domain.model.TransactionType
 import com.example.fangbianjizhang.util.AmountFormatter
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 
 @Composable
@@ -221,15 +219,11 @@ fun RecordDetails(state: RecordUiState, vm: RecordViewModel) {
 
 @Composable
 private fun DateField(label: String, value: Long?, fallback: Long, onSelect: (Long) -> Unit) {
-    val context = LocalContext.current
     val zone = ZoneId.systemDefault()
     val initial = Instant.ofEpochMilli(value ?: fallback).atZone(zone)
-    TextButton(onClick = {
-        DatePickerDialog(context, { _, year, month, day ->
-            // 直接使用日历的本地年月日，保留交易原时刻，避免 UTC 午夜偏移到前一天。
-            val date = LocalDate.of(year, month + 1, day)
-            onSelect(date.atTime(initial.toLocalTime()).atZone(zone).toInstant().toEpochMilli())
-        }, initial.year, initial.monthValue - 1, initial.dayOfMonth).show()
+    TextButton(onClick = rememberDatePicker(initial.toLocalDate()) { date ->
+        // 直接使用日历的本地年月日，保留交易原时刻，避免 UTC 午夜偏移到前一天。
+        onSelect(date.atTime(initial.toLocalTime()).atZone(zone).toInstant().toEpochMilli())
     }) {
         Text("$label：${if (value == null) "未设置" else initial.toLocalDate().toString()}")
     }

@@ -1,26 +1,22 @@
 package com.example.fangbianjizhang.ui.settings
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.example.fangbianjizhang.domain.model.ThemeMode
-import com.example.fangbianjizhang.domain.repository.LedgerCounts
 import com.example.fangbianjizhang.ui.navigation.Routes
-import java.text.DateFormat
-import java.util.Date
+import com.example.fangbianjizhang.ui.privacy.ProtectionSettings
 
 @Composable
 fun SettingsScreen(
@@ -39,25 +35,15 @@ fun SettingsScreen(
         }
     }
     val backup by viewModel.backup.collectAsStateWithLifecycle()
+    val autoBackup by viewModel.autoBackup.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.RESUMED)
+    var showAutoBackup by rememberSaveable { mutableStateOf(false) }
+    var showExportOptions by remember { mutableStateOf(false) }
     var showThemeDialog by remember { mutableStateOf(false) }
     var showCurrencyDialog by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
 
-    val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/json")
-    ) { uri ->
-        uri?.let(viewModel::exportJson)
-    }
-
-    val csvLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/csv")
-    ) { uri -> uri?.let(viewModel::exportCsv) }
-
-    val importLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        uri?.let(viewModel::preview)
-    }
+    val documents = LocalDocuments.current
+    DeliverDocument(documents, viewModel)
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -79,15 +65,20 @@ fun SettingsScreen(
         item { SettingsItem("货币符号", state.currencySymbol) { showCurrencyDialog = true } }
         // "每月起始日"设置暂未在统计口径中实现，先移除入口避免"设了不生效"的误导
 
+        item { SectionHeader("隐私与安全") }
+        item { ProtectionSettings() }
+
         item { SectionHeader("数据") }
-        item { SettingsItem("导出账本备份") { exportLauncher.launch("fangbianjizhang_backup.json") } }
-        item { SettingsItem("导出全部流水（CSV）") { csvLauncher.launch("fangbianjizhang_transactions.csv") } }
-        item { SettingsItem("从备份恢复整个账本") { importLauncher.launch(arrayOf("application/json")) } }
+        item { SettingsItem("账本一致性检查", "只读", onClick = viewModel::checkLedger) }
+        item { AutoBackupItem(autoBackup) { showAutoBackup = true } }
+        item { SettingsItem("导出账本备份", "可设置密码") { showExportOptions = true } }
+        item { SettingsItem("导出全部流水（CSV）") { documents.launch(DocumentAction.CSV) } }
+        item { SettingsItem("从备份恢复整个账本") { documents.launch(DocumentAction.IMPORT) } }
         if (backup.recovery.hasUpgradeSnapshot) {
             item { SettingsItem("预览升级前快照", "正常升级无需恢复", onClick = viewModel::previewUpgradeSnapshot) }
         }
         if (backup.recovery.hasPrevious) {
-            item { SettingsItem("恢复上一次的账本") { viewModel.preview() } }
+            item { SettingsItem("恢复上一次的账本", onClick = viewModel::previewPrevious) }
         }
         if (backup.recovery.preferencesPending) {
             item { SettingsItem("重试恢复设置", onClick = viewModel::retryPreferences) }
@@ -127,6 +118,30 @@ fun SettingsScreen(
         )
     }
 
+    if (showAutoBackup && backup.busy == null && backup.message == null && backup.preview == null) {
+        AutoBackupDialog(
+            state = autoBackup,
+            onFrequency = viewModel::setAutoBackupFrequency,
+            onCreate = viewModel::createAutoBackup,
+            onPreview = { id ->
+                showAutoBackup = false
+                viewModel.previewAutoBackup(id)
+            },
+            onRetry = viewModel::refreshAutoBackup,
+            onDismiss = { showAutoBackup = false }
+        )
+    }
+
+    if (showExportOptions) {
+        BackupExportOptions(
+            onChoose = { encrypted ->
+                showExportOptions = false
+                documents.launch(if (encrypted) DocumentAction.ENCRYPT else DocumentAction.PLAIN)
+            },
+            onDismiss = { showExportOptions = false }
+        )
+    }
+
     BackupDialogs(backup, viewModel)
 
     if (showAboutDialog) {
@@ -139,11 +154,12 @@ fun SettingsScreen(
     UpdateDialog(updateState, updateViewModel)
 }
 
-private fun LedgerCounts.description() =
-    "$accounts 个账户，$categories 个分类，$transactions 笔流水，$budgets 条预算，$templates 个定期模板，$calibrations 条校准记录，$netAssetSnapshots 个净资产快照"
-
 @Composable
 private fun BackupDialogs(state: BackupUiState, vm: SettingsViewModel) {
+    state.file?.let { file ->
+        BackupPasswordDialog(file.creating, state.message, vm::submitPassword, vm::dismissBackup)
+        return
+    }
     state.busy?.let { progress ->
         AlertDialog(
             onDismissRequest = {}, confirmButton = {},
@@ -154,34 +170,7 @@ private fun BackupDialogs(state: BackupUiState, vm: SettingsViewModel) {
         )
     }
     state.preview?.let { plan ->
-        val format = DateFormat.getDateTimeInstance()
-        val date = format.format(Date(plan.exportedAt))
-        val changes = plan.upgradeSchedule
-        AlertDialog(
-            onDismissRequest = vm::dismissBackup,
-            title = { Text(if (changes != null) "恢复升级前的整个账本？" else "恢复整个账本？") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (changes != null) {
-                        Text("正常升级无需恢复。恢复后，快照之后新增的流水和修改将从当前账本中丢失。",
-                            color = MaterialTheme.colorScheme.error)
-                    }
-                    Text("当前账本\n${plan.current.description()}")
-                    Text("备份于 $date\n${plan.incoming.description()}")
-                    Text("数量包括已删除记录。当前账本将被完整替换，不会与备份合并。")
-                    Text("恢复前会在本机保留当前账本的副本，仅保留最近一次。")
-                    if (!changes.isNullOrEmpty()) {
-                        Text("以下定期扣款将跳过已到期的各期，不会补扣。请核对后按需手动补记。")
-                        changes.forEach { change ->
-                            Text("${change.name}\n原定 ${format.format(Date(change.due))}\n下一期 ${format.format(Date(change.next))}")
-                        }
-                    }
-                    plan.warnings.forEach { Text(it, color = MaterialTheme.colorScheme.error) }
-                }
-            },
-            confirmButton = { TextButton(onClick = vm::confirmRestore) { Text("替换并恢复") } },
-            dismissButton = { TextButton(onClick = vm::dismissBackup) { Text("取消") } }
-        )
+        RestorePreviewDialog(plan, onConfirm = { vm.confirmRestore(plan) }, onDismiss = vm::dismissBackup)
     }
     state.message?.let { message ->
         AlertDialog(

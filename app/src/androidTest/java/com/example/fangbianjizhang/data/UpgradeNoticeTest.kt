@@ -34,7 +34,7 @@ class UpgradeNoticeTest {
     }
     private val name = "notice-${UUID.randomUUID()}.db"
     private val notice = UpgradeNotice(context, name)
-    private val prefs = context.getSharedPreferences("schedule_baseline_v240", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences("schedule_baseline_v250", Context.MODE_PRIVATE)
     private val previous = context.getSharedPreferences("schedule_baseline_v220", Context.MODE_PRIVATE)
 
     @get:Rule val helper = MigrationTestHelper(instrumentation, AppDatabase::class.java)

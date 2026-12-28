@@ -40,16 +40,18 @@ class UpgradeSnapshotTest {
     }
     private val name = "upgrade-${UUID.randomUUID()}.db"
     private val source = context.getDatabasePath(name)
-    private val snapshot = File(work, "upgrade-v240/$name")
+    private val snapshot = File(work, "upgrade-v250/$name")
     private val guard = context.getSharedPreferences("schedule_baseline_v220", Context.MODE_PRIVATE)
     private val v230Guard = context.getSharedPreferences("schedule_baseline_v230", Context.MODE_PRIVATE)
-    private val newGuard = context.getSharedPreferences("schedule_baseline_v240", Context.MODE_PRIVATE)
+    private val v240Guard = context.getSharedPreferences("schedule_baseline_v240", Context.MODE_PRIVATE)
+    private val newGuard = context.getSharedPreferences("schedule_baseline_v250", Context.MODE_PRIVATE)
     @get:Rule val helper = MigrationTestHelper(instrumentation, AppDatabase::class.java)
 
     @After fun cleanup() {
         context.deleteDatabase(name)
         guard.edit().remove(name).commit()
         v230Guard.edit().remove(name).commit()
+        v240Guard.edit().remove(name).commit()
         newGuard.edit().remove(name).commit()
         work.deleteRecursively()
     }
@@ -88,6 +90,7 @@ class UpgradeSnapshotTest {
     @Test fun v4ToV6() = verifyOriginal(4)
 
     @Test fun v5ToV6() = verifyOriginal(5)
+    @Test fun v6ToV6() = verifyOriginal(6)
 
     private fun verifyOriginal(version: Int) = runBlocking {
         seed(version)
@@ -281,26 +284,88 @@ class UpgradeSnapshotTest {
         assertArrayEquals(latest, File(snapshot, "ledger.db").readBytes())
     }
 
-    @Test fun v230FreshInstallRetainsFirstCutoff() = verifyV230(fresh = true, completed = false)
-    @Test fun v230InterruptedUpgradeRetainsFirstCutoff() = verifyV230(fresh = false, completed = false)
-    @Test fun v230CompletedUpgradeRetainsFirstCutoff() = verifyV230(fresh = false, completed = true)
+    @Test fun v240BackgroundOpenKeepsCalibratedLedgerAndHistoricalPointAcrossReopens() = runBlocking {
+        seed(6, boundaryCases = true)
+        val v240 = File(work, "upgrade-v240/$name")
+        val oldLedger = source.readBytes()
+        val manifest = previousManifest(oldLedger, v240)
+        val oldManifest = manifest.readBytes()
+        assertTrue(v240Guard.edit().putLong(name, oldCutoff).commit())
+        // 在上次升级后新增流水和校准；不得用旧快照替代当前账本。
+        SQLiteDatabase.openDatabase(source.path, null, SQLiteDatabase.OPEN_READWRITE).use { db ->
+            db.execSQL("UPDATE accounts SET balance=-123 WHERE id=2")
+            db.execSQL("""INSERT INTO accounts
+                (id,name,type,sub_type,balance,icon,sort_order,include_in_total,is_deleted,created_at,updated_at)
+                VALUES (3,'备用一','FUND','BANK_CARD',0,'',2,1,0,1,1),
+                       (4,'备用二','FUND','BANK_CARD',0,'',3,1,0,1,1),
+                       (5,'备用三','FUND','BANK_CARD',0,'',4,1,0,1,1),
+                       (6,'信用','CREDIT','CREDIT_CARD',0,'',5,1,0,1,1),
+                       (7,'房贷','LOAN','MORTGAGE',0,'',6,1,0,1,1)""")
+            db.execSQL("UPDATE accounts SET used_amount=2345,installment_amount=678 WHERE id=6")
+            db.execSQL("UPDATE accounts SET total_loan=30000,already_paid=12345 WHERE id=7")
+            db.execSQL("""INSERT INTO transactions
+                (id,type,amount,account_id,target_account_id,fee,transaction_date,is_deleted,created_at,updated_at)
+                VALUES (1,'TRANSFER',500,1,6,0,1,0,1,1), (2,'EXPENSE',3000,1,NULL,0,2,0,2,2),
+                       (3,'EXPENSE',100,1,NULL,0,3,1,3,3)""")
+            db.execSQL("INSERT INTO calibrations VALUES (8,1,'balance',119956,123456,4,'核对')")
+            db.execSQL("INSERT INTO schedule_cutoffs VALUES (1,12345)")
+            db.execSQL("""INSERT INTO net_asset_snapshots VALUES
+                ('2000-01-01',946684800000,'UTC',0,'OPEN',8800,0,0,0,8800)""")
+            db.execSQL("""CREATE TRIGGER forbid_account_rewrite BEFORE UPDATE ON accounts
+                BEGIN SELECT RAISE(ABORT, 'upgrade must not rewrite accounts'); END""")
+        }
+        val latest = source.readBytes()
+        repeat(2) {
+            withDatabase { db ->
+                val live = db.backupDao()
+                val accounts = live.accounts()
+                assertEquals(listOf(123456L, -123L, 0L, 0L, 0L, 0L, 0L), accounts.map { it.balance })
+                assertEquals(2345L to 678L, accounts[5].usedAmount to accounts[5].installmentAmount)
+                assertEquals(30000L to 12345L, accounts[6].totalLoan to accounts[6].alreadyPaid)
+                assertEquals(102655L, live.netAssetSnapshots().last().net)
+                db.openHelper.writableDatabase.query("SELECT protected_through FROM schedule_cutoffs WHERE template_id=1").use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals(oldCutoff, it.getLong(0))
+                }
+                UpgradeSnapshot.read(context, name) { copy ->
+                    val original = copy.backupDao()
+                    assertEquals(original.accounts(), accounts)
+                    assertEquals(original.transactions(), live.transactions())
+                    assertEquals(original.calibrations(), live.calibrations())
+                    assertEquals(8800L, original.netAssetSnapshots().single().net)
+                    assertEquals(original.netAssetSnapshots().single(), live.netAssetSnapshots().first())
+                }
+            }
+            assertArrayEquals(latest, File(snapshot, "ledger.db").readBytes())
+            assertArrayEquals(oldLedger, File(v240, "ledger.db").readBytes())
+            assertArrayEquals(oldManifest, manifest.readBytes())
+        }
+    }
 
-    private fun verifyV230(fresh: Boolean, completed: Boolean) = runBlocking {
-        seed(5, boundaryCases = true)
-        val v230 = File(work, "upgrade-v230/$name")
+    @Test fun v230FreshInstallRetainsFirstCutoff() = verifyPrior(5, "v230", fresh = true)
+    @Test fun v230InterruptedUpgradeRetainsFirstCutoff() = verifyPrior(5, "v230")
+    @Test fun v230CompletedUpgradeRetainsFirstCutoff() = verifyPrior(5, "v230", completed = true)
+    @Test fun v240FreshInstallRetainsFirstCutoff() = verifyPrior(6, "v240", fresh = true)
+    @Test fun v240InterruptedUpgradeRetainsFirstCutoff() = verifyPrior(6, "v240")
+    @Test fun v240CompletedUpgradeRetainsFirstCutoff() = verifyPrior(6, "v240", completed = true)
+
+    private fun verifyPrior(schema: Int, version: String, fresh: Boolean = false, completed: Boolean = false) = runBlocking {
+        seed(schema, boundaryCases = true)
+        val prior = File(work, "upgrade-$version/$name")
+        val oldGuard = context.getSharedPreferences("schedule_baseline_$version", Context.MODE_PRIVATE)
         val before = source.readBytes()
-        val manifest = previousManifest(if (fresh) null else before, v230)
+        val manifest = previousManifest(if (fresh) null else before, prior)
         val previous = manifest.readBytes()
-        if (completed) assertTrue(v230Guard.edit().putLong(name, oldCutoff).commit())
+        if (completed) assertTrue(oldGuard.edit().putLong(name, oldCutoff).commit())
         repeat(2) {
             withDatabase { db ->
                 assertBoundary(db)
                 assertEquals(123456L, db.backupDao().accounts().first().balance)
-                assertEquals(completed, v230Guard.contains(name))
+                assertEquals(if (completed) oldCutoff else -1L, oldGuard.getLong(name, -1))
             }
             assertArrayEquals(previous, manifest.readBytes())
             assertArrayEquals(before, File(snapshot, "ledger.db").readBytes())
-            if (!fresh) assertArrayEquals(before, File(v230, "ledger.db").readBytes())
+            if (!fresh) assertArrayEquals(before, File(prior, "ledger.db").readBytes())
         }
     }
 }
