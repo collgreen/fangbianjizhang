@@ -26,29 +26,48 @@ class BudgetRepositoryImpl @Inject constructor(
 
     override suspend fun save(month: YearMonth, budget: EffectiveBudget?): EffectiveBudget {
         migration.initialize()
-        val ym = month.toString()
-        val now = System.currentTimeMillis()
+        return runner { saveMonth(month, budget) }
+    }
+
+    override suspend fun saveSettings(
+        month: YearMonth, monthly: EffectiveBudget?, annual: EffectiveBudget
+    ): EffectiveBudget {
+        migration.initialize()
         return runner {
-            dao.clearByYearMonth(ym)
-            suspend fun write(categoryId: Long?, amount: Long) {
-                dao.insert(BudgetEntity(categoryId = categoryId, amount = amount, yearMonth = ym, createdAt = now, updatedAt = now))
+            val history = dao.getAllList().toHistory()
+            if (annual != history.explicitAnnual(month.year)) {
+                replace(month.year.toString(), annual.takeUnless { it.mode == BudgetMode.NONE })
             }
-            if (budget == null) return@runner dao.getAllList().toHistory().at(month)
-            when (budget.mode) {
-                BudgetMode.NONE -> write(null, 0)
-                BudgetMode.TOTAL -> {
-                    require(budget.total > 0) { "总预算需大于零" }
-                    write(null, budget.total)
-                }
-                BudgetMode.PER_CATEGORY -> {
-                    require(budget.categories.isNotEmpty()) { "请至少填写一个分类预算" }
-                    budget.categories.forEach { (id, amount) ->
-                        require(amount > 0) { "分类预算需大于零" }
-                        write(id, amount)
-                    }
+            val current = history.at(month)
+            if (monthly == current.takeIf { history.hasEntry(month) }) current else saveMonth(month, monthly)
+        }
+    }
+
+    private suspend fun saveMonth(month: YearMonth, budget: EffectiveBudget?): EffectiveBudget {
+        replace(month.toString(), budget)
+        return budget ?: dao.getAllList().toHistory().at(month)
+    }
+
+    private suspend fun replace(ym: String, budget: EffectiveBudget?) {
+        val now = System.currentTimeMillis()
+        dao.clearByYearMonth(ym)
+        suspend fun write(categoryId: Long?, amount: Long) {
+            dao.insert(BudgetEntity(categoryId = categoryId, amount = amount, yearMonth = ym, createdAt = now, updatedAt = now))
+        }
+        if (budget == null) return
+        when (budget.mode) {
+            BudgetMode.NONE -> write(null, 0)
+            BudgetMode.TOTAL -> {
+                require(budget.total > 0) { "总预算需大于零" }
+                write(null, budget.total)
+            }
+            BudgetMode.PER_CATEGORY -> {
+                require(budget.categories.isNotEmpty()) { "请至少填写一个分类预算" }
+                budget.categories.forEach { (id, amount) ->
+                    require(amount > 0) { "分类预算需大于零" }
+                    write(id, amount)
                 }
             }
-            budget
         }
     }
 }

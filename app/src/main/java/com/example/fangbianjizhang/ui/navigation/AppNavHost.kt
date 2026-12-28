@@ -35,6 +35,7 @@ import com.example.fangbianjizhang.ui.home.HomeScreen
 import com.example.fangbianjizhang.ui.record.RecordScreen
 import com.example.fangbianjizhang.ui.settings.AccountManageScreen
 import com.example.fangbianjizhang.ui.settings.BudgetSettingScreen
+import com.example.fangbianjizhang.ui.settings.AnnualBalanceScreen
 import com.example.fangbianjizhang.ui.settings.CategoryManageScreen
 import com.example.fangbianjizhang.ui.settings.RecurringManageScreen
 import com.example.fangbianjizhang.ui.settings.SettingsScreen
@@ -121,6 +122,9 @@ fun AppNavHost(
                     onEditTransaction = { txId ->
                         navController.navigate(Routes.recordEdit(txId))
                     },
+                    onAnnualBalances = { year ->
+                        navController.navigate(Routes.annualBalances(year)) { launchSingleTop = true }
+                    },
                     onSetBudget = {
                         navController.navigate(Routes.BUDGET_SETTING)
                     }
@@ -180,6 +184,16 @@ fun AppNavHost(
                 )
             }
             composable(Routes.CATEGORY_MANAGE) { CategoryManageScreen(onBack = { navController.popBackStack() }) }
+            composable(
+                Routes.ANNUAL_BALANCES,
+                arguments = listOf(navArgument("year") { type = NavType.IntType })
+            ) { entry ->
+                AnnualBalanceScreen(
+                    initialYear = requireNotNull(entry.arguments).getInt("year"),
+                    onBack = { navController.popBackStack() },
+                    onSetBudget = { navController.navigate(Routes.BUDGET_SETTING) }
+                )
+            }
             composable(Routes.BUDGET_SETTING) { BudgetSettingScreen(onBack = { navController.popBackStack() }) }
             composable(Routes.RECURRING_MANAGE) { RecurringManageScreen(onBack = { navController.popBackStack() }) }
             composable(Routes.ACCOUNT_MANAGE) { AccountManageScreen(onBack = { navController.popBackStack() }) }

@@ -85,4 +85,22 @@ class BudgetHistoryRoomTest {
         repo.save(month.plusMonths(3), EffectiveBudget(BudgetMode.TOTAL, 800_00))
         assertEquals(1500_00L + 9 * 800_00L, repo.getEffectiveYearlyBudget(2026).first())
     }
+
+    @Test fun annualOverrideRoundTripsAndCanBeClearedWithoutChangingTheMonth() = runBlocking {
+        val repo = repository()
+        val month = YearMonth.of(2026, 2)
+        val monthly = EffectiveBudget(BudgetMode.TOTAL, 300_00)
+        val annual = EffectiveBudget(BudgetMode.TOTAL, 2500_01)
+        repo.saveSettings(month, monthly, annual)
+        val snapshot = LedgerSnapshot(emptyList(), emptyList(), emptyList(), dao.getAllList(), emptyList(), prefs.snapshot())
+        val restored = BackupJson.decode(BackupJson.encode(snapshot))
+        restored.validate()
+        val history = restored.budgets.toHistory()
+        assertEquals(annual, history.annual(2026))
+        assertEquals(monthly, history.at(month))
+        assertEquals(EffectiveBudget(), history.at(month.minusMonths(1)))
+        repo.saveSettings(month, monthly, EffectiveBudget())
+        assertEquals(11 * monthly.total, repo.observeHistory().first().yearly(2026))
+        assertEquals(month.toString(), dao.getAllList().single().yearMonth)
+    }
 }

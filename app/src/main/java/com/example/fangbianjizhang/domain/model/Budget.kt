@@ -30,15 +30,44 @@ data class EffectiveBudget(
     }
 }
 
-/** 一次读取同一份历史快照，首页、统计和设置都按目标月查找最近的生效配置。 */
+/** YYYY 是独立的自然年额度，YYYY-MM 才参与逐月继承。旧月记录无法推断原来的输入口径。 */
 class BudgetHistory(rows: List<Budget>) {
-    private val changes = rows.groupBy { it.yearMonth }
-        .mapValuesTo(TreeMap()) { (_, values) -> EffectiveBudget.fromRows(values) }
+    private val changes = TreeMap<String, EffectiveBudget>()
+    private val years = mutableMapOf<Int, EffectiveBudget>()
+
+    init {
+        rows.groupBy { it.yearMonth }.forEach { (period, values) ->
+            val budget = EffectiveBudget.fromRows(values)
+            if (period.length == 4) years[period.toInt()] = budget else changes[period] = budget
+        }
+    }
 
     fun hasEntry(month: YearMonth): Boolean = changes.containsKey(month.toString())
 
     fun at(month: YearMonth): EffectiveBudget =
         changes.floorEntry(month.toString())?.value ?: EffectiveBudget()
 
-    fun yearly(year: Int): Long = (1..12).sumOf { at(YearMonth.of(year, it)).total }
+    fun explicitAnnual(year: Int): EffectiveBudget = years[year] ?: EffectiveBudget()
+
+    fun annual(year: Int): EffectiveBudget {
+        val explicit = explicitAnnual(year)
+        val categories = mutableMapOf<Long, Long>()
+        var unallocated = 0L
+        for (month in 1..12) {
+            val budget = at(YearMonth.of(year, month))
+            if (budget.mode == BudgetMode.TOTAL) unallocated += budget.total
+            budget.categories.forEach { (id, amount) -> categories[id] = (categories[id] ?: 0L) + amount }
+        }
+        // 同一分类只算一次。年总额控制全年上限，不抹掉月分类累计提供的分类参考值。
+        categories.putAll(explicit.categories)
+        val total = if (explicit.mode == BudgetMode.TOTAL) explicit.total else unallocated + categories.values.sum()
+        val mode = when {
+            total == 0L -> BudgetMode.NONE
+            categories.isEmpty() || explicit.mode == BudgetMode.TOTAL -> BudgetMode.TOTAL
+            else -> BudgetMode.PER_CATEGORY
+        }
+        return EffectiveBudget(mode, total, categories)
+    }
+
+    fun yearly(year: Int): Long = annual(year).total
 }

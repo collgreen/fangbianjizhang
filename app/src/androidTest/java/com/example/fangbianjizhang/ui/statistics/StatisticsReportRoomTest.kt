@@ -49,7 +49,6 @@ class StatisticsReportRoomTest {
         assertEquals(40_01L, result.current.categoryAmount(StatType.EXPENSE, 1))
         assertEquals(1L, result.current.categoryAmount(StatType.EXPENSE, -1))
         assertEquals(1L, result.current.categoryAmount(StatType.EXPENSE, -2))
-        assertEquals(1L, result.trend.last().totals.expense)
         assertEquals(60_00L, result.comparisons.first().totals.expense)
         assertEquals(88_00L, result.comparisons.last().totals.expense)
         val days = TransactionRepositoryImpl(dao).getDailySummary(start, end).first()

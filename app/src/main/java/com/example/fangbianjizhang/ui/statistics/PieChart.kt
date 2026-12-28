@@ -2,17 +2,23 @@ package com.example.fangbianjizhang.ui.statistics
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
-import kotlin.math.*
+import kotlin.math.atan2
+import kotlin.math.roundToInt
 
 private val pieColors = listOf(
     Color(0xFF2DB84D), Color(0xFFE8453C), Color(0xFFF5A623),
@@ -21,27 +27,56 @@ private val pieColors = listOf(
     Color(0xFF6C5CE7)
 )
 
+internal fun shareLabel(fraction: Float): String {
+    val tenths = (fraction * 1000).roundToInt()
+    return when {
+        fraction <= 0f -> "0%"
+        fraction >= 1f -> "100%"
+        tenths == 0 -> "<0.1%"
+        tenths == 1000 -> ">99.9%"
+        tenths % 10 == 0 -> "${tenths / 10}%"
+        else -> "${tenths / 10}.${tenths % 10}%"
+    }
+}
+
 @Composable
 fun PieChart(
     slices: List<Float>,
     modifier: Modifier = Modifier,
     labels: List<String> = emptyList()
 ) {
-    if (slices.isEmpty()) return
     val total = slices.sum()
     if (total <= 0f) return
+    val shares = slices.map { it / total }
+    val largest = shares.indices.maxBy { shares[it] }
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Box(Modifier.weight(0.48f), contentAlignment = Alignment.Center) {
+            Ring(shares)
+            Column(Modifier.fillMaxWidth(0.58f), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(labels.getOrNull(largest).orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(shareLabel(shares[largest]), style = MaterialTheme.typography.titleMedium)
+            }
+        }
+        Column(Modifier.weight(0.52f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            shares.forEachIndexed { index, share ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(Modifier.size(10.dp).background(pieColors[index % pieColors.size], CircleShape))
+                    Text(labels.getOrNull(index) ?: "${index + 1}", Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(shareLabel(share), style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+}
 
+@Composable
+private fun Ring(shares: List<Float>) {
     var rotationAngle by remember { mutableFloatStateOf(0f) }
-    // 标签颜色随主题：深色模式下硬编码深灰会看不清
-    val labelColor = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
-        .let { android.graphics.Color.argb(
-            (it.alpha * 255).toInt(), (it.red * 255).toInt(),
-            (it.green * 255).toInt(), (it.blue * 255).toInt()
-        ) }
-
     Canvas(
-        modifier = modifier
-            .size(280.dp)
+        modifier = Modifier.widthIn(max = 220.dp).fillMaxWidth().aspectRatio(1f)
             .pointerInput(Unit) {
                 detectDragGestures { change, dragAmount ->
                     change.consume()
@@ -54,69 +89,21 @@ fun PieChart(
                 }
             }
     ) {
-        val strokeWidth = 40.dp.toPx()
-        val labelRadius = (size.minDimension / 2f) + 4.dp.toPx()
-        val diameter = size.minDimension - strokeWidth - 60.dp.toPx()
-        val center = Offset(size.width / 2f, size.height / 2f)
-        val topLeft = Offset(
-            (size.width - diameter) / 2f,
-            (size.height - diameter) / 2f
-        )
-
+        val strokeWidth = size.minDimension * 0.17f
+        val diameter = size.minDimension - strokeWidth
         var startAngle = -90f + rotationAngle
-        val angles = slices.map { it / total * 360f }
-
-        // Draw arcs
-        angles.forEachIndexed { i, sweep ->
+        shares.forEachIndexed { index, share ->
+            val sweep = share * 360f
             drawArc(
-                color = pieColors[i % pieColors.size],
+                color = pieColors[index % pieColors.size],
                 startAngle = startAngle,
                 sweepAngle = sweep,
                 useCenter = false,
-                topLeft = topLeft,
+                topLeft = Offset(strokeWidth / 2, strokeWidth / 2),
                 size = Size(diameter, diameter),
                 style = Stroke(width = strokeWidth)
             )
             startAngle += sweep
-        }
-
-        // Draw labels
-        if (labels.isNotEmpty()) {
-            val paint = android.graphics.Paint().apply {
-                textSize = 10.dp.toPx()
-                isAntiAlias = true
-                color = labelColor
-            }
-            val arcRadius = diameter / 2f
-            startAngle = -90f + rotationAngle
-
-            angles.forEachIndexed { i, sweep ->
-                if (i < labels.size && sweep > 5f) {
-                    val midAngle = Math.toRadians((startAngle + sweep / 2f).toDouble())
-                    val arcX = center.x + arcRadius * cos(midAngle).toFloat()
-                    val arcY = center.y + arcRadius * sin(midAngle).toFloat()
-                    val labelX = center.x + labelRadius * cos(midAngle).toFloat()
-                    val labelY = center.y + labelRadius * sin(midAngle).toFloat()
-
-                    // Leader line
-                    drawLine(
-                        color = pieColors[i % pieColors.size],
-                        start = Offset(arcX, arcY),
-                        end = Offset(labelX, labelY),
-                        strokeWidth = 1.dp.toPx()
-                    )
-
-                    // Label text
-                    val text = labels[i]
-                    val textWidth = paint.measureText(text)
-                    val tx = if (labelX > center.x) labelX + 2.dp.toPx()
-                        else labelX - textWidth - 2.dp.toPx()
-                    val ty = labelY + paint.textSize / 3f
-
-                    drawContext.canvas.nativeCanvas.drawText(text, tx, ty, paint)
-                }
-                startAngle += sweep
-            }
         }
     }
 }

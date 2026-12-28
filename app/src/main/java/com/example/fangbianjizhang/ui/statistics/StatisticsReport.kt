@@ -31,8 +31,17 @@ internal data class ReportTotals(
     fun categoryAmount(type: StatType, id: Long) = categories(type).find { it.category_id == id }?.total ?: 0L
 }
 
-internal data class Comparison(val period: ComparisonPeriod, val totals: ReportTotals)
-internal data class TrendPoint(val label: String, val totals: ReportTotals)
+// 只有本期排行需要分类明细；对比期和年报各月只汇总金额。
+internal data class CashFlow(val income: Long, val expense: Long, val empty: Boolean)
+internal data class Comparison(val period: ComparisonPeriod, val totals: CashFlow)
+internal data class TrendPoint(val label: String, val totals: CashFlow)
+
+private fun List<ReportEntry>.cashFlow() = CashFlow(
+    income = sumOf { if (it.type == "INCOME") it.amount else 0L },
+    expense = sumOf { if (it.type == "EXPENSE" || it.type == "TRANSFER") it.amount else 0L },
+    empty = isEmpty()
+)
+
 internal data class StatisticsReport(
     val current: ReportTotals = ReportTotals(),
     val comparisons: List<Comparison> = emptyList(),
@@ -63,17 +72,12 @@ internal fun StatisticsPeriod.report(entries: List<ReportEntry>): StatisticsRepo
     val current = entries.filter { it.timestamp in bounds.first..bounds.second }
     val comparisons = comparisons().map { reference ->
         val (start, end) = DateUtils.dateRange(reference.dates.start, reference.dates.endInclusive, zone)
-        Comparison(reference, entries.filter { it.timestamp in start..end }.totals())
+        Comparison(reference, entries.filter { it.timestamp in start..end }.cashFlow())
     }
-    if (type == PeriodType.CUSTOM) return StatisticsReport(current.totals(), comparisons)
-    val yearly = type == PeriodType.YEAR
-    val grouped = current.groupBy {
-        val date = Instant.ofEpochMilli(it.timestamp).atZone(zone)
-        if (yearly) date.monthValue else date.dayOfMonth
-    }
-    val count = if (yearly) 12 else month.lengthOfMonth()
-    val trend = (1..count).map { index ->
-        TrendPoint(if (yearly) "${index}月" else "${index}日", grouped[index].orEmpty().totals())
+    if (type != PeriodType.YEAR) return StatisticsReport(current.totals(), comparisons)
+    val grouped = current.groupBy { Instant.ofEpochMilli(it.timestamp).atZone(zone).monthValue }
+    val trend = (1..12).map { month ->
+        TrendPoint("${month}月", grouped[month].orEmpty().cashFlow())
     }
     return StatisticsReport(current.totals(), comparisons, trend)
 }

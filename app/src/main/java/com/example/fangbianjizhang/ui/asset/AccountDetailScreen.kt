@@ -104,15 +104,21 @@ fun AccountDetailScreen(
                 )
             }
 
+            val lastChange = state.calibrations.firstOrNull()?.changedAt
+            val latest = state.calibrations.takeWhile { it.changedAt == lastChange }
             item {
-                TextButton(onClick = { showHistory = !showHistory }) {
-                    Text(if (showHistory) "收起校准记录" else "校准记录（${state.calibrations.size}）")
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("校准记录", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    if (state.calibrations.size > latest.size) {
+                        TextButton(onClick = { showHistory = !showHistory }) {
+                            Text(if (showHistory) "只看最近一次" else "查看全部")
+                        }
+                    }
                 }
+                if (latest.isEmpty()) Text("暂无校准记录", style = MaterialTheme.typography.bodyMedium)
             }
-            if (showHistory) {
-                if (state.calibrations.isEmpty()) item { Text("暂无校准记录，旧版校准不会补记。") }
-                items(state.calibrations) { CalibrationRow(it) }
-            }
+            items(if (showHistory) state.calibrations else latest) { CalibrationRow(it) }
+            item { HorizontalDivider() }
             if (state.monthGroups.isEmpty()) {
                 item {
                     Box(Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
@@ -202,8 +208,8 @@ private fun CreditHeader(account: Account) {
     Spacer(Modifier.height(6.dp))
     Text(
         buildString {
-            append("可用 ${AmountFormatter.toDisplayWithSymbol((account.totalLimit ?: 0) - totalDebt)}")
-            if (installment > 0) append("  分期 ${AmountFormatter.toDisplayWithSymbol(installment)}")
+            append("非分期 ${AmountFormatter.toDisplayWithSymbol(used)}  分期 ${AmountFormatter.toDisplayWithSymbol(installment)}")
+            account.totalLimit?.let { append("\n可用 ${AmountFormatter.toDisplayWithSymbol(it - totalDebt)}") }
         },
         style = MaterialTheme.typography.bodySmall
     )
@@ -307,11 +313,11 @@ private fun AccountTransactionItem(
 private val calibrationDate = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 
 @Composable
-private fun CalibrationRow(entry: Calibration) {
+internal fun CalibrationRow(entry: Calibration) {
     val label = when (entry.field) {
         "balance" -> "余额"
-        "used_amount" -> "已用额度"
-        "installment_amount" -> "分期金额"
+        "used_amount" -> "非分期待还"
+        "installment_amount" -> "分期待还"
         "total_loan" -> "贷款总额"
         "already_paid" -> "已还金额"
         else -> entry.field

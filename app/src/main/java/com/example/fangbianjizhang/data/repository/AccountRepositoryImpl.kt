@@ -3,12 +3,14 @@ package com.example.fangbianjizhang.data.repository
 import com.example.fangbianjizhang.data.local.db.AppDatabase
 import com.example.fangbianjizhang.data.local.db.RoomTransactionRunner
 import com.example.fangbianjizhang.data.local.db.dao.AccountDao
+import com.example.fangbianjizhang.data.local.db.entity.CalibrationEntity
 import com.example.fangbianjizhang.domain.repository.SnapshotSource
 import com.example.fangbianjizhang.domain.repository.TransactionRunner
 import com.example.fangbianjizhang.data.mapper.toDomain
 import com.example.fangbianjizhang.data.mapper.toEntity
 import com.example.fangbianjizhang.domain.model.Account
 import com.example.fangbianjizhang.domain.model.AccountType
+import com.example.fangbianjizhang.domain.model.AccountCalibration
 import com.example.fangbianjizhang.domain.model.Calibration
 import com.example.fangbianjizhang.domain.repository.AccountRepository
 import com.example.fangbianjizhang.domain.repository.NetAsset
@@ -44,8 +46,12 @@ class AccountRepositoryImpl @Inject constructor(
         if (dao.edit(expected, account, reason)) runner.requestSnapshot(SnapshotSource.CALIBRATION)
     }
 
+    override fun allCalibrations(): Flow<List<AccountCalibration>> = dao.allCalibrations().map { rows ->
+        rows.map { row -> AccountCalibration(row.name, row.deleted, row.entry.toCalibration()) }
+    }
+
     override fun calibrations(id: Long): Flow<List<Calibration>> = dao.calibrations(id).map { rows ->
-        rows.map { Calibration(it.field, it.before, it.after, it.changedAt, it.reason) }
+        rows.map { it.toCalibration() }
     }
 
     override suspend fun softDelete(id: Long) {
@@ -66,3 +72,5 @@ class AccountRepositoryImpl @Inject constructor(
 
     override fun getNetAsset(): Flow<NetAsset> = dao.getNetAsset()
 }
+
+private fun CalibrationEntity.toCalibration() = Calibration(field, before, after, changedAt, reason)

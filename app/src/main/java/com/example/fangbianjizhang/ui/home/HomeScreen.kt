@@ -6,6 +6,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -26,6 +27,9 @@ import com.example.fangbianjizhang.domain.model.BudgetMode
 import com.example.fangbianjizhang.domain.model.Transaction
 import com.example.fangbianjizhang.domain.model.TransactionType
 import com.example.fangbianjizhang.domain.repository.DailySummary
+import com.example.fangbianjizhang.ui.theme.LedgerCard
+import com.example.fangbianjizhang.ui.theme.LedgerRow
+import com.example.fangbianjizhang.ui.theme.LedgerSummary
 import com.example.fangbianjizhang.util.DateUtils
 
 private val mottoList = listOf(
@@ -57,6 +61,7 @@ fun HomeScreen(
     onSetBudget: () -> Unit = {},
     onRepeatTransaction: (Long) -> Unit = {},
     onLoans: () -> Unit = {},
+    onAnnualBalances: (Int) -> Unit = {},
     viewModel: HomeViewModel = hiltViewModel()
 ) {
     CalendarRefresh(viewModel::refreshDate)
@@ -118,7 +123,7 @@ fun HomeScreen(
             SearchScreen(settings, { searching = false }, onEditTransaction, { actionTarget = it })
         } else {
             HomeFeed(state, viewModel, feedState, settings, motto, { searching = true }, onLoans,
-                onEditTransaction, onSetBudget, { actionTarget = it })
+                onEditTransaction, onSetBudget, onAnnualBalances, { actionTarget = it })
         }
     }
 }
@@ -127,7 +132,7 @@ fun HomeScreen(
 private fun HomeFeed(
     state: HomeUiState, viewModel: HomeViewModel, feedState: LazyListState, settings: DisplaySettings, motto: String,
     onSearch: () -> Unit, onLoans: () -> Unit, onEditTransaction: (Long) -> Unit,
-    onSetBudget: () -> Unit, onActions: (Transaction) -> Unit
+    onSetBudget: () -> Unit, onAnnualBalances: (Int) -> Unit, onActions: (Transaction) -> Unit
 ) {
     val cards = settings.value.cards
     LazyColumn(
@@ -138,6 +143,7 @@ private fun HomeFeed(
     ) {
         item { HomeTools(settings, onSearch, onLoans) }
         item { MonthSelector(state, viewModel) }
+        item { AnnualBalanceShortcut(state.year) { onAnnualBalances(state.year) } }
         if (HomeCard.Motto in cards) item { MottoCard(motto) }
         if (HomeCard.Summary in cards) item { MonthlySummaryCard(state) }
         if (HomeCard.Budget in cards) item { BudgetCard(state.budgetStatus, onSetBudget) }
@@ -149,10 +155,7 @@ private fun HomeFeed(
         val accountNames = state.accounts.associate { it.id to it.name }
         state.dailySummaries.forEach { summary ->
             item {
-                Card(
-                    Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
+                LedgerCard {
                     Column {
                         DayHeader(summary)
                         summary.transactions.forEach { tx ->
@@ -207,45 +210,38 @@ private fun MonthSelector(state: HomeUiState, vm: HomeViewModel) {
 }
 
 @Composable
-private fun MonthlySummaryCard(state: HomeUiState) {
-    Card(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly
-        ) {
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("本月支出", style = MaterialTheme.typography.labelMedium)
-                Text(
-                    LocalHomeDisplay.current.amount(state.monthlyExpense),
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("本月收入", style = MaterialTheme.typography.labelMedium)
-                Text(
-                    LocalHomeDisplay.current.amount(state.monthlyIncome),
-                    color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("结余", style = MaterialTheme.typography.labelMedium)
-                Text(
-                    LocalHomeDisplay.current.amount(state.monthlyIncome - state.monthlyExpense),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
+private fun AnnualBalanceShortcut(year: Int, onClick: () -> Unit) {
+    FilledTonalButton(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
+    ) {
+        LedgerRow {
+            Text("年度预算余额 · $year", style = MaterialTheme.typography.titleMedium)
+            Text("查看各分类 →", style = MaterialTheme.typography.titleSmall)
         }
     }
 }
 
 @Composable
-private fun BudgetCard(budget: BudgetStatus, onSetBudget: () -> Unit = {}) {
-    if (budget.mode == BudgetMode.NONE) {
+private fun MonthlySummaryCard(state: HomeUiState) {
+    val display = LocalHomeDisplay.current
+    LedgerSummary(
+        title = "本月结余",
+        amount = display.amount(state.monthlyIncome - state.monthlyExpense),
+        firstLabel = "本月支出",
+        firstAmount = display.amount(state.monthlyExpense),
+        firstColor = MaterialTheme.colorScheme.error,
+        secondLabel = "本月收入",
+        secondAmount = display.amount(state.monthlyIncome),
+        secondColor = MaterialTheme.colorScheme.primary
+    )
+}
+
+@Composable
+private fun BudgetCard(budget: BudgetStatus, onSetBudget: () -> Unit) {
+    if (budget.mode == BudgetMode.NONE && budget.yearlyBudget == 0L) {
         Button(
             onClick = onSetBudget,
             modifier = Modifier.fillMaxWidth(),
@@ -255,14 +251,14 @@ private fun BudgetCard(budget: BudgetStatus, onSetBudget: () -> Unit = {}) {
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer
             )
         ) {
-            Text("设置当前月预算", modifier = Modifier.padding(vertical = 4.dp))
+            Text("设置预算", modifier = Modifier.padding(vertical = 4.dp))
         }
-        if (budget.yearlyBudget == 0L) return
-        Spacer(Modifier.height(10.dp))
+        return
     }
 
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp).animateContentSize(spring(stiffness = Spring.StiffnessLow))) {
+    LedgerCard {
+        Column(Modifier.fillMaxWidth().clickable(onClickLabel = "设置预算", onClick = onSetBudget)
+            .padding(16.dp).animateContentSize(spring(stiffness = Spring.StiffnessLow))) {
             if (budget.mode != BudgetMode.NONE) {
                 BudgetProgress(title = "本月预算", budget = budget.budget, spent = budget.spent)
                 if (budget.yearlyBudget > 0) Spacer(Modifier.height(14.dp))
@@ -286,7 +282,7 @@ private fun BudgetProgress(title: String, budget: Long, spent: Long) {
         ratio > 0.8f -> MaterialTheme.colorScheme.tertiary
         else -> MaterialTheme.colorScheme.primary
     }
-    Text(title, style = MaterialTheme.typography.labelMedium)
+    Text(title, style = MaterialTheme.typography.titleMedium)
     Spacer(Modifier.height(6.dp))
     Text(
         "已用 ${LocalHomeDisplay.current.amount(spent)} / ${LocalHomeDisplay.current.amount(budget)}",
@@ -297,53 +293,44 @@ private fun BudgetProgress(title: String, budget: Long, spent: Long) {
         progress = { ratio.coerceIn(0f, 1f) },
         modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
         color = progressColor,
-        trackColor = MaterialTheme.colorScheme.surfaceContainerLow
+        trackColor = MaterialTheme.colorScheme.outlineVariant
     )
     Spacer(Modifier.height(6.dp))
     val remaining = budget - spent
     Text(
-        if (remaining >= 0) "剩余 ${LocalHomeDisplay.current.amount(remaining)}"
+        if (remaining >= 0) "预算剩余 ${LocalHomeDisplay.current.amount(remaining)}"
         else "超支 ${LocalHomeDisplay.current.amount(-remaining)}",
-        style = MaterialTheme.typography.bodySmall,
+        style = MaterialTheme.typography.bodyMedium,
         color = if (remaining >= 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error
     )
 }
 
 @Composable
 private fun DayHeader(summary: DailySummary) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+    LedgerRow(
+        Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
         Text(DateUtils.formatDay(summary.dayTimestamp), style = MaterialTheme.typography.titleSmall)
         Column(horizontalAlignment = Alignment.End) {
-            Text("支 ${LocalHomeDisplay.current.amount(summary.totalExpense)}", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelMedium)
-            Text("收 ${LocalHomeDisplay.current.amount(summary.totalIncome)}", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+            Text("支 ${LocalHomeDisplay.current.amount(summary.totalExpense)}", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleSmall)
+            Text("收 ${LocalHomeDisplay.current.amount(summary.totalIncome)}", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.titleSmall)
         }
     }
 }
 
 @Composable
 private fun RepaymentSection(reminders: List<RepaymentReminder>) {
-    Card(Modifier.fillMaxWidth()) {
+    LedgerCard {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("还款提醒", style = MaterialTheme.typography.titleSmall)
             reminders.forEach { r ->
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
+                LedgerRow {
+                    Column(Modifier.padding(end = 8.dp)) {
                         Text(r.accountName, style = MaterialTheme.typography.bodyMedium)
                         Text(
                             "每月${r.repaymentDay}日 · ${if (r.isCredit) "信用" else "贷款"}",
-                            style = MaterialTheme.typography.bodySmall
+                            style = MaterialTheme.typography.bodyMedium
                         )
                     }
                     Column(horizontalAlignment = Alignment.End) {
@@ -355,9 +342,9 @@ private fun RepaymentSection(reminders: List<RepaymentReminder>) {
                         )
                         if (r.amount > 0) {
                             Text(
-                                "需还 ${LocalHomeDisplay.current.amount(r.amount)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
+                                (if (r.isCredit) "总欠款（含分期） " else "月供 ") + LocalHomeDisplay.current.amount(r.amount),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
@@ -412,19 +399,17 @@ internal fun TransactionItem(
         tx.note?.takeIf { !hidden && it.isNotBlank() }
     ).joinToString(" · ")
 
-    Row(
+    LedgerRow(
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(6.dp))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.padding(end = 8.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge)
             if (subtitle.isNotEmpty()) {
-                Text(subtitle, style = MaterialTheme.typography.bodySmall,
+                Text(subtitle, style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

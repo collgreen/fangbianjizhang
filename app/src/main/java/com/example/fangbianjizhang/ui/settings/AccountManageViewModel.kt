@@ -29,7 +29,14 @@ class AccountManageViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 if (original == null) accountRepo.insert(next)
-                else accountRepo.update(original, next, reason)
+                else {
+                    accountRepo.update(original, next, reason)
+                    if (original.balance != next.balance || original.usedAmount != next.usedAmount ||
+                        original.installmentAmount != next.installmentAmount || original.totalLoan != next.totalLoan ||
+                        original.alreadyPaid != next.alreadyPaid) {
+                        message.value = "校准已保存，可在资产页查看校准记录"
+                    }
+                }
             }.onFailure { message.value = it.message ?: "账户保存失败，请重试" }
         }
     }

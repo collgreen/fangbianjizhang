@@ -10,6 +10,8 @@ object Routes {
     const val ACCOUNT_DETAIL = "account_detail/{accountId}"
     const val CATEGORY_MANAGE = "category_manage"
     const val BUDGET_SETTING = "budget_setting"
+    const val ANNUAL_BALANCES = "annual_balances/{year}"
+    fun annualBalances(year: Int) = "annual_balances/$year"
     const val RECURRING_MANAGE = "recurring_manage"
     const val ACCOUNT_MANAGE = "account_manage"
 

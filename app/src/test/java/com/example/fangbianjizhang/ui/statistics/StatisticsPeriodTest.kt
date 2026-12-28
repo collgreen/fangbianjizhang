@@ -46,6 +46,19 @@ class StatisticsPeriodTest {
     }
 
     @Test
+    fun `full calendar ranges use annual limits without changing monthly budgets`() {
+        val history = BudgetHistory(listOf(
+            Budget(amount = 100_00, yearMonth = "2026-01"),
+            Budget(amount = 800_00, yearMonth = "2026")
+        ))
+        val year = period.copy(type = PeriodType.YEAR)
+        val custom = period.copy(type = PeriodType.CUSTOM, custom = year.dates)
+        assertEquals(800_00L, year.budget(history).total)
+        assertEquals(year.budget(history), custom.budget(history))
+        assertEquals(100_00L, period.budget(history).total)
+    }
+
+    @Test
     fun `fee gets its own ranked expense and is counted even with no normal expenses`() {
         val food = CategoryTotal(7, "餐饮", "", 10_00)
         val categories = expenseCategories(listOf(food), 2_00)
@@ -104,7 +117,7 @@ class StatisticsPeriodTest {
     }
 
     @Test
-    fun `income expenses and categories reconcile to cents by day month and year`() {
+    fun `income expenses and categories reconcile to cents by month and year`() {
         val month = period.copy(month = YearMonth.of(2024, 2))
         val start = month.bounds.first
         val last = month.bounds.second
@@ -117,18 +130,28 @@ class StatisticsPeriodTest {
             expense.copy(timestamp = last + 1, amount = 99_00)
         )
         val report = month.report(rows)
-        assertEquals(29, report.trend.size)
+        assertTrue(report.trend.isEmpty())
         assertEquals(20_00L, report.comparisons.first().totals.expense)
         assertEquals(33_04L, report.current.expense)
         assertEquals(100_05L, report.current.income)
-        assertEquals(3_03L, report.trend.last().totals.expense)
         assertEquals(1L, report.current.categoryAmount(StatType.EXPENSE, -2))
-        assertEquals(33_03L, report.trend.sumOf { it.totals.categoryAmount(StatType.EXPENSE, 1) })
-        assertEquals(report.current.expense, report.trend.sumOf { it.totals.expense })
-        assertEquals(report.current.income, report.trend.sumOf { it.totals.income })
+        assertEquals(33_03L, report.current.categoryAmount(StatType.EXPENSE, 1))
         val year = month.copy(type = PeriodType.YEAR).report(rows)
-        assertEquals(report.current, year.trend[1].totals)
+        assertEquals(report.current.expense, year.trend[1].totals.expense)
+        assertEquals(report.current.income, year.trend[1].totals.income)
+        assertEquals(year.current.expense, year.trend.sumOf { it.totals.expense })
+        assertEquals(year.current.income, year.trend.sumOf { it.totals.income })
         assertEquals(152_04L, year.current.expense)
+    }
+
+    @Test
+    fun `pie labels preserve small shares and distinguish a sole category`() {
+        assertEquals("0%", shareLabel(0f))
+        assertEquals("<0.1%", shareLabel(1f / 10000))
+        assertEquals("33.3%", shareLabel(1f / 3))
+        assertEquals("25%", shareLabel(0.25f))
+        assertEquals(">99.9%", shareLabel(9999f / 10000))
+        assertEquals("100%", shareLabel(1f))
     }
 
     @Test

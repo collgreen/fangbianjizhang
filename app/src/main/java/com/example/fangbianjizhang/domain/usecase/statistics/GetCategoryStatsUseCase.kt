@@ -18,4 +18,6 @@ class GetCategoryStatsUseCase @Inject constructor(
 ) {
     operator fun invoke(start: Long, end: Long, type: String): Flow<List<CategoryTotal>> =
         transactionDao.getCategoryStats(start, end, type)
+
+    fun transferFees(start: Long, end: Long): Flow<Long> = transactionDao.getTransferFeeTotal(start, end)
 }

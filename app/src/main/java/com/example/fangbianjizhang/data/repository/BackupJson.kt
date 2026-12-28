@@ -306,7 +306,7 @@ internal object BackupJson {
 
     private fun migrateDisabledBudget(budgets: List<BudgetEntity>, exportedAt: Long): List<BudgetEntity> {
         val month = YearMonth.from(DateUtils.toLocalDate(exportedAt)).toString()
-        val last = budgets.filter { it.yearMonth <= month }.maxOfOrNull { it.yearMonth } ?: return budgets
+        val last = budgets.filter { it.yearMonth.length != 4 && it.yearMonth <= month }.maxOfOrNull { it.yearMonth } ?: return budgets
         if (budgets.any { it.yearMonth == last && it.categoryId == null && it.amount == 0L }) return budgets
         require(last != month) { "旧备份中 $month 的预算与停用状态冲突，请先核对" }
         val id = Math.addExact(budgets.maxOf { it.id }, 1L)

@@ -3,119 +3,154 @@ package com.example.fangbianjizhang.ui.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.fangbianjizhang.data.local.datastore.PreferencesManager
-import com.example.fangbianjizhang.domain.model.BudgetMode
-import com.example.fangbianjizhang.domain.model.Category
-import com.example.fangbianjizhang.domain.model.CategoryType
+import com.example.fangbianjizhang.data.local.db.dao.CategoryTotal
+import com.example.fangbianjizhang.domain.model.*
 import com.example.fangbianjizhang.domain.repository.BudgetRepository
 import com.example.fangbianjizhang.domain.repository.CategoryRepository
-import com.example.fangbianjizhang.domain.model.EffectiveBudget
+import com.example.fangbianjizhang.domain.usecase.statistics.GetCategoryStatsUseCase
 import com.example.fangbianjizhang.util.AmountFormatter
-import java.time.YearMonth
+import com.example.fangbianjizhang.util.DateUtils
 import dagger.hilt.android.lifecycle.HiltViewModel
-import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import java.time.YearMonth
 import javax.inject.Inject
+
+enum class BudgetPage(val label: String) { MONTH("月预算"), YEAR("年预算"), BALANCE("年度余额") }
+
+data class BudgetDraft(
+    val original: EffectiveBudget = EffectiveBudget(),
+    val mode: BudgetMode = original.mode,
+    val inherit: Boolean = false,
+    val totalBudget: String = if (original.mode == BudgetMode.TOTAL) AmountFormatter.toDisplay(original.total) else "",
+    val categoryBudgets: Map<Long, String> = original.categories.mapValues { AmountFormatter.toDisplay(it.value) }
+) {
+    fun toBudget(categories: List<Category>, period: String): EffectiveBudget? {
+        if (inherit) return null
+        // 未编辑的历史配置可能包含已停用的分类，保存另一周期时须原样保留。
+        if (this == BudgetDraft(original)) return original
+        fun amount(text: String, name: String): Long = requireNotNull(AmountFormatter.parse(text)?.takeIf { it > 0 }) {
+            "$period · $name 请输入大于零的金额"
+        }
+        return when (mode) {
+            BudgetMode.NONE -> EffectiveBudget()
+            BudgetMode.TOTAL -> EffectiveBudget(BudgetMode.TOTAL, amount(totalBudget, "总预算"))
+            BudgetMode.PER_CATEGORY -> {
+                val values = categories.mapNotNull { category ->
+                    val text = categoryBudgets[category.id]?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    category.id to amount(text, category.name)
+                }.toMap()
+                require(values.isNotEmpty()) { "$period · 请至少填写一个分类预算" }
+                EffectiveBudget(BudgetMode.PER_CATEGORY, values.values.sum(), values)
+            }
+        }
+    }
+}
 
 data class BudgetSettingUiState(
     val month: YearMonth = YearMonth.now(),
-    val mode: BudgetMode = BudgetMode.NONE,
-    val initialMode: BudgetMode = BudgetMode.NONE,
-    val inherit: Boolean = false,
+    val page: BudgetPage = BudgetPage.MONTH,
+    val monthly: BudgetDraft = BudgetDraft(),
+    val annual: BudgetDraft = BudgetDraft(),
     val previousBudget: EffectiveBudget = EffectiveBudget(),
     val loading: Boolean = true,
     val saving: Boolean = false,
-    /** 输入口径：false = 按月输入，true = 按年输入（月年联动：年 = 月 × 12） */
-    val inputYearly: Boolean = false,
-    val totalBudget: String = "",
     val categories: List<Category> = emptyList(),
-    val categoryBudgets: Map<Long, String> = emptyMap(),
     val saved: Boolean = false,
     val errorMessage: String? = null
+) {
+    val draft get() = if (page == BudgetPage.YEAR) annual else monthly
+    val changesMode get() = listOf(monthly, annual).any {
+        it.original.mode != BudgetMode.NONE && it.original.mode != if (it.inherit) previousBudget.mode else it.mode
+    }
+}
+
+internal data class CategoryBalance(val id: Long, val label: String, val budget: Long?, val spent: Long) {
+    val remaining get() = budget?.minus(spent)
+}
+
+internal data class AnnualOverview(
+    val total: Long, val spent: Long, val hasAnnualLimit: Boolean, val monthlyLumpSum: Long, val categories: List<CategoryBalance>
 )
+
+internal fun categoryBalances(
+    categories: List<Category>, budgets: Map<Long, Long>, expenses: List<CategoryTotal>
+): List<CategoryBalance> {
+    val labels = categories.associateTo(linkedMapOf()) { it.id to it.name }
+    val spent = expenses.associateBy { it.category_id }
+    // 历史年份还要显示后来被删除的一级分类，即使当年没有支出。
+    expenses.filter { it.category_id > 0 }.forEach { labels.putIfAbsent(it.category_id, it.category_name) }
+    budgets.keys.forEach { id ->
+        labels.putIfAbsent(id, spent[id]?.category_name ?: "已删除分类 #$id")
+    }
+    return labels.map { (id, label) -> CategoryBalance(id, label, budgets[id], spent[id]?.total ?: 0L) }
+        .sortedByDescending { it.budget != null }
+}
 
 @HiltViewModel
 class BudgetSettingViewModel @Inject constructor(
     private val budgetRepo: BudgetRepository,
     private val categoryRepo: CategoryRepository,
-    private val prefs: PreferencesManager
+    private val prefs: PreferencesManager,
+    private val stats: GetCategoryStatsUseCase
 ) : ViewModel() {
-
     private val _state = MutableStateFlow(BudgetSettingUiState())
-    val uiState: StateFlow<BudgetSettingUiState> = _state.asStateFlow()
+    val uiState = _state.asStateFlow()
 
-    init { load() }
-
-    private fun load() {
+    init {
         viewModelScope.launch {
             val month = YearMonth.now()
             val history = budgetRepo.observeHistory().first()
-            val budget = history.at(month)
-            val previous = history.at(month.minusMonths(1))
-            val cats = categoryRepo.getTopLevelByType(CategoryType.EXPENSE).first()
             _state.value = BudgetSettingUiState(
                 month = month,
-                mode = budget.mode,
-                initialMode = budget.mode,
-                inherit = !history.hasEntry(month),
-                previousBudget = previous,
-                totalBudget = if (budget.mode == BudgetMode.TOTAL) AmountFormatter.toDisplay(budget.total) else "",
-                categories = cats,
-                categoryBudgets = budget.categories.mapValues { AmountFormatter.toDisplay(it.value) },
+                monthly = BudgetDraft(history.at(month), inherit = !history.hasEntry(month)),
+                annual = BudgetDraft(history.explicitAnnual(month.year)),
+                previousBudget = history.at(month.minusMonths(1)),
+                categories = categoryRepo.getTopLevelByType(CategoryType.EXPENSE).first(),
                 loading = false
             )
         }
     }
 
-    fun setInherit() {
-        _state.value = _state.value.copy(inherit = true)
+    internal fun balances(year: Int): Flow<AnnualOverview> {
+        val (start, end) = DateUtils.yearRange(year)
+        return combine(
+            budgetRepo.observeHistory(),
+            stats(start, end, TransactionType.EXPENSE.name),
+            categoryRepo.getTopLevelByType(CategoryType.EXPENSE),
+            stats.transferFees(start, end)
+        ) { history, expenses, categories, fees ->
+            val budget = history.annual(year)
+            val hasAnnualLimit = history.explicitAnnual(year).mode == BudgetMode.TOTAL
+            AnnualOverview(
+                budget.total, expenses.sumOf { it.total } + fees, hasAnnualLimit,
+                if (hasAnnualLimit) 0L else budget.total - budget.categories.values.sum(),
+                categoryBalances(categories, budget.categories, expenses)
+            )
+        }
     }
 
-    fun setMode(mode: BudgetMode) {
-        _state.value = _state.value.copy(mode = mode, inherit = false)
+    fun selectPage(page: BudgetPage) = _state.update { it.copy(page = page) }
+
+    fun edit(draft: BudgetDraft) = _state.update {
+        if (it.page == BudgetPage.YEAR) it.copy(annual = draft) else it.copy(monthly = draft)
     }
 
-    /** 切换月/年输入口径：已填金额自动换算（月 ×12 = 年，年 ÷12 = 月） */
-    fun setInputYearly(yearly: Boolean) {
-        val s = _state.value
-        if (s.inputYearly == yearly) return
-        _state.value = s.copy(
-            inputYearly = yearly,
-            totalBudget = convertAmount(s.totalBudget, yearly),
-            categoryBudgets = s.categoryBudgets.mapValues { (_, v) -> convertAmount(v, yearly) }
-        )
-    }
-
-    private fun convertAmount(text: String, toYearly: Boolean): String {
-        val fen = AmountFormatter.parse(text) ?: return text
-        val converted = if (toYearly) fen * 12 else (fen + 6) / 12
-        return AmountFormatter.toDisplay(converted)
-    }
-
-    fun setTotalAmount(amount: String) {
-        _state.value = _state.value.copy(totalBudget = amount)
-    }
-
-    fun setCategoryAmount(categoryId: Long, amount: String) {
-        _state.value = _state.value.copy(
-            categoryBudgets = _state.value.categoryBudgets + (categoryId to amount)
-        )
-    }
-
-    fun clearError() {
-        _state.value = _state.value.copy(errorMessage = null)
-    }
+    fun clearError() = _state.update { it.copy(errorMessage = null) }
 
     fun save() {
         val s = _state.value
-
         if (s.loading || s.saving) return
         if (s.month != YearMonth.now()) {
             _state.value = s.copy(errorMessage = "月份已切换，请重新打开预算设置")
             return
         }
-        val budget = try {
-            s.toBudget()
+        val monthly: EffectiveBudget?
+        val annual: EffectiveBudget
+        try {
+            monthly = s.monthly.toBudget(s.categories, "月预算")
+            annual = requireNotNull(s.annual.toBudget(s.categories, "年预算"))
         } catch (e: IllegalArgumentException) {
             _state.value = s.copy(errorMessage = e.message)
             return
@@ -123,8 +158,7 @@ class BudgetSettingViewModel @Inject constructor(
         _state.value = s.copy(saving = true)
         viewModelScope.launch {
             try {
-                val effective = budgetRepo.save(s.month, budget)
-                // 数据库是唯一依据。保留旧偏好供备份兼容，绝不让偏好先于预算提交。
+                val effective = budgetRepo.saveSettings(s.month, monthly, annual)
                 try {
                     prefs.setBudgetMode(effective.mode)
                 } catch (_: java.io.IOException) {
@@ -137,28 +171,6 @@ class BudgetSettingViewModel @Inject constructor(
             } catch (e: Exception) {
                 _state.value = s.copy(errorMessage = "保存失败: ${e.message ?: "未知错误"}")
             }
-        }
-    }
-}
-
-internal fun BudgetSettingUiState.toBudget(): EffectiveBudget? {
-    if (inherit) return null
-    fun parseMonthly(text: String, name: String): Long {
-        val fen = requireNotNull(AmountFormatter.parse(text)) { "${name}金额无效" }
-        val monthly = if (inputYearly) (fen + 6) / 12 else fen
-        require(monthly > 0) { "${name}换算后每月需至少 0.01 元" }
-        return monthly
-    }
-    return when (mode) {
-        BudgetMode.NONE -> EffectiveBudget()
-        BudgetMode.TOTAL -> EffectiveBudget(BudgetMode.TOTAL, parseMonthly(totalBudget, "总预算"))
-        BudgetMode.PER_CATEGORY -> {
-            val values = categories.mapNotNull { category ->
-                val amount = categoryBudgets[category.id]?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                category.id to parseMonthly(amount, "「${category.name}」预算")
-            }.toMap()
-            require(values.isNotEmpty()) { "请填写分类预算，或选择从本月停用" }
-            EffectiveBudget(BudgetMode.PER_CATEGORY, values.values.sum(), values)
         }
     }
 }

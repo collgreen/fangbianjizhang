@@ -5,6 +5,7 @@ import com.example.fangbianjizhang.domain.model.AccountSubType
 import com.example.fangbianjizhang.domain.model.AccountType
 import com.example.fangbianjizhang.domain.model.changesTo
 import com.example.fangbianjizhang.ui.asset.parseAccountAmount
+import com.example.fangbianjizhang.ui.asset.AccountAmounts
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -37,6 +38,31 @@ class AccountAmountsTest {
         assertTrue(loan.changesTo(loan.copy(monthlyPayment = 100), null, 1).isEmpty())
         for (invalid in listOf(loan.copy(alreadyPaid = 10001), loan.copy(alreadyPaid = -1), loan.copy(totalLoan = null))) {
             assertTrue(runCatching { loan.changesTo(invalid, null, 1) }.isFailure)
+        }
+    }
+
+    @Test fun creditStatementIncludesInstallmentsExactlyOnce() {
+        val card = Account(id = 5, name = "主卡", type = AccountType.CREDIT,
+            subType = AccountSubType.CREDIT_CARD, icon = "", usedAmount = 70000, installmentAmount = 30000)
+        val draft = AccountAmounts(card)
+        assertEquals(card, draft.result())
+        draft.credit.text = "1100.01"
+        val edited = draft.result()
+        assertEquals(80001L, edited.usedAmount)
+        assertEquals(30000L, edited.installmentAmount)
+        assertEquals(80001L, card.changesTo(edited, null, 1).single().after)
+        draft.credit.text = "299.99"
+        assertTrue(!draft.valid)
+        draft.credit.text = "300"
+        assertEquals(0L, draft.result().usedAmount)
+        val overpaid = card.copy(usedAmount = -100L)
+        val correction = AccountAmounts(overpaid).apply { credit.text = "-2.50" }.result()
+        assertEquals(-250L, overpaid.changesTo(correction, null, 2).single().after)
+        assertEquals(30000L, correction.installmentAmount)
+        assertTrue(runCatching { card.changesTo(correction, null, 3) }.isFailure)
+        for (amount in listOf(null, 0L, -100L)) {
+            val old = card.copy(usedAmount = amount)
+            assertEquals(old, AccountAmounts(old).result())
         }
     }
 }

@@ -44,6 +44,10 @@ class AccountCalibrationTest {
         repo.softDelete(original.id)
         assertTrue(runCatching { repo.update(latest, latest.copy(balance = 0)) }.isFailure)
         assertEquals(listOf(log), repo.calibrations(original.id).first())
+        val archived = repo.allCalibrations().first().single()
+        assertTrue(archived.deleted)
+        assertEquals("钱包", archived.name)
+        assertEquals(log, archived.entry)
         assertTrue(db.backupDao().transactions().isEmpty())
     }
 

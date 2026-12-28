@@ -34,7 +34,6 @@ import com.example.fangbianjizhang.ui.theme.ExpenseRed
 import com.example.fangbianjizhang.ui.theme.IncomeGreen
 import com.example.fangbianjizhang.ui.theme.WarningOrange
 import com.example.fangbianjizhang.util.AmountFormatter
-import java.util.Locale
 
 @Composable
 fun StatisticsScreen(viewModel: StatisticsViewModel = hiltViewModel()) {
@@ -51,14 +50,14 @@ fun StatisticsScreen(viewModel: StatisticsViewModel = hiltViewModel()) {
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 92.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item { PeriodSelector(state.period, viewModel) }
         item { SummaryRow(state) }
         item { ReportComparison(state) }
         if (state.report.trend.isNotEmpty()) {
-            item { PeriodTrend(state) }
+            item { MonthlyTrend(state) }
         }
         item { TypeToggle(state.statType, viewModel::setStatType) }
         if (state.statType == StatType.TRANSFER) {
@@ -74,7 +73,6 @@ fun StatisticsScreen(viewModel: StatisticsViewModel = hiltViewModel()) {
             }
             item { TransferRanking(state.transferStats) }
         } else {
-            item { CategoryTrend(state) }
             if (state.categoryStats.isNotEmpty()) {
                 item {
                     Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -120,7 +118,7 @@ private fun TransferRanking(stats: List<TransferFlowStat>) {
                 Text("所选期间暂无转账记录", style = MaterialTheme.typography.bodySmall)
             }
             stats.forEachIndexed { i, flow ->
-                val pct = if (total > 0) flow.total * 100f / total else 0f
+                val share = if (total > 0) flow.total.toFloat() / total else 0f
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -143,12 +141,12 @@ private fun TransferRanking(stats: List<TransferFlowStat>) {
                         )
                     }
                     Text(
-                        "${AmountFormatter.toDisplayWithSymbol(flow.total)}  ${String.format(Locale.ROOT, "%.0f%%", pct)}",
+                        "${AmountFormatter.toDisplayWithSymbol(flow.total)}  ${shareLabel(share)}",
                         style = MaterialTheme.typography.titleSmall
                     )
                 }
                 LinearProgressIndicator(
-                    progress = { (pct / 100f).coerceIn(0f, 1f) },
+                    progress = { share.coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
                 )
             }
@@ -229,9 +227,8 @@ private fun RangeDialog(period: StatisticsPeriod, onDismiss: () -> Unit, onSelec
 }
 
 @Composable
-private fun PeriodTrend(state: StatisticsUiState) {
-    val yearly = state.period.type == PeriodType.YEAR
-    var expanded by rememberSaveable(yearly) { mutableStateOf(yearly) }
+private fun MonthlyTrend(state: StatisticsUiState) {
+    var expanded by rememberSaveable { mutableStateOf(true) }
     val trend = state.report.trend
     val largest = trend.maxOf { maxOf(it.totals.income, it.totals.expense) }.coerceAtLeast(1)
     Card(Modifier.fillMaxWidth()) {
@@ -240,17 +237,15 @@ private fun PeriodTrend(state: StatisticsUiState) {
                 Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(if (yearly) "月度趋势 · 按全年 12 个月计算月均" else "每日收支",
+                Text("月度趋势 · 按全年 12 个月计算月均",
                     Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
                 Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                     contentDescription = if (expanded) "收起" else "展开")
             }
-            if (yearly) {
-                Text("月均收入 ${AmountFormatter.toDisplayWithSymbol((state.totalIncome + 6) / 12)}",
-                    style = MaterialTheme.typography.bodySmall, color = IncomeGreen)
-                Text("月均支出 ${AmountFormatter.toDisplayWithSymbol((state.totalExpense + 6) / 12)}",
-                    style = MaterialTheme.typography.bodySmall, color = ExpenseRed)
-            }
+            Text("月均收入 ${AmountFormatter.toDisplayWithSymbol((state.totalIncome + 6) / 12)}",
+                style = MaterialTheme.typography.bodySmall, color = IncomeGreen)
+            Text("月均支出 ${AmountFormatter.toDisplayWithSymbol((state.totalExpense + 6) / 12)}",
+                style = MaterialTheme.typography.bodySmall, color = ExpenseRed)
             if (expanded) trend.forEach { point ->
                 val row = point.totals
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -339,7 +334,7 @@ private fun CategoryRanking(
                 Text("暂无数据", style = MaterialTheme.typography.bodySmall)
             }
             state.categoryStats.forEachIndexed { i, cat ->
-                val pct = if (total > 0) cat.total * 100f / total else 0f
+                val share = if (total > 0) cat.total.toFloat() / total else 0f
                 val canExpand = cat.category_id > 0
                 val isExpanded = canExpand && expandedIds.contains(cat.category_id)
                 val catBudget = if (isExpense && state.budgetMode == BudgetMode.PER_CATEGORY)
@@ -363,12 +358,12 @@ private fun CategoryRanking(
                         )
                     }
                     Text(
-                        "${AmountFormatter.toDisplayWithSymbol(cat.total)}  ${String.format(Locale.ROOT, "%.0f%%", pct)}",
+                        "${AmountFormatter.toDisplayWithSymbol(cat.total)}  ${shareLabel(share)}",
                         style = MaterialTheme.typography.titleSmall
                     )
                 }
                 LinearProgressIndicator(
-                    progress = { (pct / 100f).coerceIn(0f, 1f) },
+                    progress = { share.coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
                 )
                 if (catBudget != null && catBudget > 0) {
@@ -470,23 +465,23 @@ private fun SubCategoryList(parentId: Long, parentTotal: Long, viewModel: Statis
     } else {
         Column(Modifier.padding(start = 24.dp, top = 4.dp, bottom = 4.dp)) {
             subCategories.forEach { sub ->
-                val subPct = if (parentTotal > 0) sub.total * 100f / parentTotal else 0f
+                val share = if (parentTotal > 0) sub.total.toFloat() / parentTotal else 0f
                 Row(
                     Modifier.fillMaxWidth().padding(vertical = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        "${sub.category_icon} ${sub.category_name}",
+                        sub.category_name,
                         style = MaterialTheme.typography.bodySmall
                     )
                     Text(
-                        "${AmountFormatter.toDisplayWithSymbol(sub.total)}  ${String.format(Locale.ROOT, "%.0f%%", subPct)}",
+                        "${AmountFormatter.toDisplayWithSymbol(sub.total)}  ${shareLabel(share)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 LinearProgressIndicator(
-                    progress = { (subPct / 100f).coerceIn(0f, 1f) },
+                    progress = { share.coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth().height(3.dp).clip(RoundedCornerShape(1.5.dp)),
                     color = MaterialTheme.colorScheme.tertiary,
                     trackColor = MaterialTheme.colorScheme.surfaceContainerLow

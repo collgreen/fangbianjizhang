@@ -13,8 +13,8 @@ import java.util.Locale
 internal fun restoreDifferences(before: LedgerSnapshot, data: LedgerSnapshot): List<String> = buildList {
     compare("账户", before.accounts, data.accounts, AccountEntity::id, { it.name }) {
         money("余额", AccountEntity::balance)
-        money("已用额度", AccountEntity::usedAmount)
-        money("分期金额", AccountEntity::installmentAmount)
+        money("非分期待还", AccountEntity::usedAmount)
+        money("分期待还", AccountEntity::installmentAmount)
         money("贷款总额", AccountEntity::totalLoan)
         money("已还金额", AccountEntity::alreadyPaid)
         money("信用额度", AccountEntity::totalLimit)
@@ -93,7 +93,7 @@ internal fun restoreDifferences(before: LedgerSnapshot, data: LedgerSnapshot): L
     }
     compare("预算", before.budgets, data.budgets, BudgetEntity::id, { it.yearMonth }) {
         money("金额", BudgetEntity::amount)
-        field("月份", BudgetEntity::yearMonth)
+        field("预算周期", BudgetEntity::yearMonth)
         field("分类", BudgetEntity::categoryId)
         time("创建时间", BudgetEntity::createdAt)
         time("修改时间", BudgetEntity::updatedAt)
@@ -186,7 +186,7 @@ private val labels = mapOf(
     "HUABEI" to "花呗", "BAITIAO" to "白条", "PENSION" to "养老金", "FIXED_DEPOSIT" to "定期存款",
     "STOCK" to "股票", "FUTURES" to "期货", "MORTGAGE" to "房贷", "CAR_LOAN" to "车贷", "CONSUMER_LOAN" to "消费贷",
     "MONTHLY" to "每月", "WEEKLY" to "每周", "CUSTOM_DAYS" to "自定义天数",
-    "balance" to "余额", "used_amount" to "已用额度", "installment_amount" to "分期金额",
+    "balance" to "余额", "used_amount" to "非分期待还", "installment_amount" to "分期待还",
     "total_loan" to "贷款总额", "already_paid" to "已还金额",
     "OPEN" to "打开账本", "POST" to "记账", "EDIT" to "编辑", "UNDO" to "撤销", "RECURRING" to "定期入账",
     "CALIBRATION" to "校准", "ACCOUNT_CREATED" to "新建账户", "ACCOUNT_DELETED" to "删除账户", "RESTORE" to "恢复",

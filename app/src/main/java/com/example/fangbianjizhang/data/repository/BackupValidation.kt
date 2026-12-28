@@ -129,7 +129,9 @@ internal fun LedgerSnapshot.validate(): List<String> {
         }
     }
     budgets.groupBy { it.yearMonth }.forEach { (month, rows) ->
-        require(YearMonth.parse(month).toString() == month) { "预算月份无效：$month" }
+        val valid = if (month.length == 4) month.toIntOrNull() in 1000..9999
+        else YearMonth.parse(month).toString() == month
+        require(valid) { "预算周期无效：$month" }
         val keys = rows.map { it.categoryId }.toSet()
         require(keys.size == rows.size && (null !in keys || rows.size == 1)) {
             "$month 的预算重复或同时包含总额和分类，请先核对"

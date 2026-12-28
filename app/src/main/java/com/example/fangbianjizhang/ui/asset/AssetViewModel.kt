@@ -1,6 +1,5 @@
 package com.example.fangbianjizhang.ui.asset
 
-import com.example.fangbianjizhang.data.local.db.AppDatabase
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.fangbianjizhang.domain.model.Account
@@ -22,11 +21,10 @@ data class AssetUiState(
 
 @HiltViewModel
 class AssetViewModel @Inject constructor(
-    private val accountRepo: AccountRepository,
-    database: AppDatabase
+    accountRepo: AccountRepository
 ) : ViewModel() {
 
-    val snapshots = database.netAssetSnapshotDao().observeAll()
+    val calibrations = accountRepo.allCalibrations()
 
     val uiState: StateFlow<AssetUiState> = combine(
         accountRepo.getNetAsset(),

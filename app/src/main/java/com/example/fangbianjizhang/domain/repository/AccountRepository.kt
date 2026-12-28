@@ -2,6 +2,7 @@ package com.example.fangbianjizhang.domain.repository
 
 import com.example.fangbianjizhang.domain.model.Account
 import com.example.fangbianjizhang.domain.model.AccountType
+import com.example.fangbianjizhang.domain.model.AccountCalibration
 import com.example.fangbianjizhang.domain.model.Calibration
 import kotlinx.coroutines.flow.Flow
 
@@ -23,6 +24,7 @@ interface AccountRepository {
     suspend fun getActiveByIdOnce(id: Long): Account?
     suspend fun insert(account: Account): Long
     suspend fun update(expected: Account, account: Account, reason: String? = null)
+    fun allCalibrations(): Flow<List<AccountCalibration>>
     fun calibrations(id: Long): Flow<List<Calibration>>
     suspend fun softDelete(id: Long)
     suspend fun updateBalance(id: Long, delta: Long)

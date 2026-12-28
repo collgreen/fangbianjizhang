@@ -45,12 +45,13 @@ data class StatisticsPeriod(
 
     fun budget(history: BudgetHistory): EffectiveBudget {
         if (type == PeriodType.MONTH) return history.at(month)
-        if (type == PeriodType.YEAR) return totalBudget(history.yearly(month.year))
+        if (type == PeriodType.YEAR) return history.annual(month.year)
         // 不将整月预算套用到不足整月的自定义区间，也不自行按天摊销。
         val first = YearMonth.from(dates.start)
         val last = YearMonth.from(dates.endInclusive)
         if (dates.start.dayOfMonth != 1 || dates.endInclusive != last.atEndOfMonth()) return EffectiveBudget()
         if (first == last) return history.at(first)
+        if (first.year == last.year && first.monthValue == 1 && last.monthValue == 12) return history.annual(first.year)
         val total = generateSequence(first) { it.plusMonths(1) }.takeWhile { it <= last }.sumOf { history.at(it).total }
         return totalBudget(total)
     }

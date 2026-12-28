@@ -26,7 +26,7 @@ data class BudgetStatus(
     val mode: BudgetMode = BudgetMode.NONE,
     val budget: Long = 0,
     val spent: Long = 0,
-    /** 年度预算：当年 12 个月生效月预算之和（与月度联动） */
+    /** 所选年份的独立预算，不分摊到各月 */
     val yearlyBudget: Long = 0,
     val yearlySpent: Long = 0
 )

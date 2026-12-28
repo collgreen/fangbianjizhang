@@ -37,7 +37,8 @@ fun Account.changesTo(next: Account, reason: String?, now: Long): List<Calibrati
     when (type) {
         AccountType.FUND, AccountType.INVESTMENT -> record("balance", balance, next.balance, -Calibration.MAX_FEN)
         AccountType.CREDIT -> {
-            record("used_amount", usedAmount, next.usedAmount)
+            // 保留并允许核准已有的信用溢缴；普通校准不能把分期误填为负债抵扣。
+            record("used_amount", usedAmount, next.usedAmount, if ((usedAmount ?: 0L) < 0L) -Calibration.MAX_FEN else 0L)
             record("installment_amount", installmentAmount, next.installmentAmount)
         }
         AccountType.LOAN -> {
@@ -48,3 +49,6 @@ fun Account.changesTo(next: Account, reason: String?, now: Long): List<Calibrati
     }
     return result
 }
+
+/** 跨账户查询时保留已停用账户的名称和状态。 */
+data class AccountCalibration(val name: String, val deleted: Boolean, val entry: Calibration)

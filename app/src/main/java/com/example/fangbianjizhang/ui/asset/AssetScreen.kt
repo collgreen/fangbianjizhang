@@ -1,24 +1,27 @@
 package com.example.fangbianjizhang.ui.asset
 
-import com.example.fangbianjizhang.ui.forecast.ForecastCard
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.fangbianjizhang.domain.model.Account
 import com.example.fangbianjizhang.ui.theme.ExpenseRed
+import com.example.fangbianjizhang.ui.theme.LedgerCard
+import com.example.fangbianjizhang.ui.theme.LedgerRow
+import com.example.fangbianjizhang.ui.theme.LedgerSummary
 import com.example.fangbianjizhang.util.AmountFormatter
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AssetScreen(
     onOpenAccount: (Long) -> Unit = {},
@@ -33,17 +36,41 @@ fun AssetScreen(
         return
     }
 
+    var historyOpen by remember { mutableStateOf(false) }
+    if (historyOpen) {
+        val entries by viewModel.calibrations.collectAsStateWithLifecycle(initialValue = null)
+        ModalBottomSheet(onDismissRequest = { historyOpen = false }) {
+            LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { Text("校准记录", style = MaterialTheme.typography.titleLarge) }
+                val rows = entries
+                if (rows == null) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                else if (rows.isEmpty()) item { Text("暂无校准记录。调整账户金额后，前后金额和原因会显示在这里。") }
+                else items(rows) { row ->
+                    Text(row.name + if (row.deleted) "（已停用）" else "", style = MaterialTheme.typography.titleMedium)
+                    CalibrationRow(row.entry)
+                    HorizontalDivider()
+                }
+            }
+        }
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 88.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item { NetAssetHeader(state) }
         item {
-            val points by viewModel.snapshots.collectAsStateWithLifecycle(initialValue = emptyList())
-            NetAssetHistory(points)
+            LedgerRow {
+                Column {
+                    Text("信用待还  " + AmountFormatter.toDisplayWithSymbol(state.netAsset.creditUsedTotal),
+                        style = MaterialTheme.typography.bodyMedium)
+                    Text("贷款剩余  " + AmountFormatter.toDisplayWithSymbol(state.netAsset.loanRemainingTotal),
+                        style = MaterialTheme.typography.bodyMedium)
+                }
+                OutlinedButton(onClick = { historyOpen = true }) { Text("校准记录") }
+            }
         }
-        item { ForecastCard() }
         item { AccountGroup("资金账户", state.fundAccounts) { FundAccountItem(it) { onOpenAccount(it.id) } } }
         item { AccountGroup("信用账户", state.creditAccounts) { CreditAccountItem(it) { onOpenAccount(it.id) } } }
         item { AccountGroup("投资账户", state.investmentAccounts) { FundAccountItem(it) { onOpenAccount(it.id) } } }
@@ -53,38 +80,17 @@ fun AssetScreen(
 
 @Composable
 private fun NetAssetHeader(state: AssetUiState) {
-    Card(
-        Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
-    ) {
-        Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("净资产", style = MaterialTheme.typography.labelMedium)
-            Spacer(Modifier.height(4.dp))
-            Text(
-                AmountFormatter.toDisplayWithSymbol(state.netAsset.net),
-                style = MaterialTheme.typography.headlineLarge,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("总资产", style = MaterialTheme.typography.bodySmall)
-                    Text(
-                        AmountFormatter.toDisplayWithSymbol(state.netAsset.fundTotal + state.netAsset.investmentTotal),
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("总负债", style = MaterialTheme.typography.bodySmall)
-                    Text(
-                        AmountFormatter.toDisplayWithSymbol(state.netAsset.creditUsedTotal + state.netAsset.loanRemainingTotal),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = ExpenseRed
-                    )
-                }
-            }
-        }
-    }
+    val net = state.netAsset
+    LedgerSummary(
+        title = "净资产",
+        amount = AmountFormatter.toDisplayWithSymbol(net.net),
+        firstLabel = "总资产",
+        firstAmount = AmountFormatter.toDisplayWithSymbol(net.fundTotal + net.investmentTotal),
+        firstColor = MaterialTheme.colorScheme.primary,
+        secondLabel = "总负债",
+        secondAmount = AmountFormatter.toDisplayWithSymbol(net.creditUsedTotal + net.loanRemainingTotal),
+        secondColor = ExpenseRed
+    )
 }
 
 @Composable
@@ -94,19 +100,20 @@ private fun AccountGroup(
     itemContent: @Composable (Account) -> Unit
 ) {
     var expanded by remember { mutableStateOf(true) }
-    Card(Modifier.fillMaxWidth()) {
+    LedgerCard {
         Column(Modifier.animateContentSize(spring(stiffness = Spring.StiffnessMediumLow))) {
             Row(
                 Modifier.fillMaxWidth().clickable { expanded = !expanded }.padding(14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
-                Text(if (expanded) "▼" else "▶", style = MaterialTheme.typography.bodySmall)
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(if (expanded) "▼" else "▶", style = MaterialTheme.typography.bodyMedium)
             }
             if (expanded) {
+                HorizontalDivider()
                 if (accounts.isEmpty()) {
-                    Text("暂无账户", Modifier.padding(14.dp), style = MaterialTheme.typography.bodySmall)
+                    Text("暂无账户", Modifier.padding(14.dp), style = MaterialTheme.typography.bodyMedium)
                 } else {
                     accounts.forEach { itemContent(it) }
                 }
@@ -118,16 +125,12 @@ private fun AccountGroup(
 
 @Composable
 private fun FundAccountItem(account: Account, onClick: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+    LedgerRow(Modifier.clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(account.icon, Modifier.padding(end = 8.dp))
             Text(account.name, style = MaterialTheme.typography.bodyLarge)
         }
-        Text(AmountFormatter.toDisplayWithSymbol(account.balance), style = MaterialTheme.typography.titleSmall)
+        Text(AmountFormatter.toDisplayWithSymbol(account.balance), style = MaterialTheme.typography.titleMedium)
     }
 }
 
@@ -136,31 +139,28 @@ private fun CreditAccountItem(account: Account, onClick: () -> Unit) {
     val used = account.usedAmount ?: 0
     val installment = account.installmentAmount ?: 0
     val totalDebt = used + installment
-    val available = (account.totalLimit ?: 0) - totalDebt
+    val available = account.totalLimit?.minus(totalDebt)
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        LedgerRow {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(account.icon, Modifier.padding(end = 8.dp))
                 Text(account.name, style = MaterialTheme.typography.bodyLarge)
             }
             Column(horizontalAlignment = Alignment.End) {
-                Text("待还 ${AmountFormatter.toDisplayWithSymbol(totalDebt)}", style = MaterialTheme.typography.titleSmall, color = ExpenseRed)
-                Text("可用 ${AmountFormatter.toDisplayWithSymbol(available)}", style = MaterialTheme.typography.bodySmall)
+                Text("待还 ${AmountFormatter.toDisplayWithSymbol(totalDebt)}", style = MaterialTheme.typography.titleMedium, color = ExpenseRed)
+                if (available != null) Text("可用 ${AmountFormatter.toDisplayWithSymbol(available)}", style = MaterialTheme.typography.bodyMedium)
             }
         }
-        Row(
-            Modifier.fillMaxWidth().padding(start = 28.dp, top = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
+        LedgerRow(Modifier.padding(start = 28.dp, top = 4.dp)) {
             Text(
-                "信用已用 ${AmountFormatter.toDisplayWithSymbol(used)}",
-                style = MaterialTheme.typography.bodySmall,
+                "非分期 ${AmountFormatter.toDisplayWithSymbol(used)}",
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            if (installment > 0) {
+            if (installment != 0L) {
                 Text(
                     "分期 ${AmountFormatter.toDisplayWithSymbol(installment)}",
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -168,7 +168,7 @@ private fun CreditAccountItem(account: Account, onClick: () -> Unit) {
         if (account.billDay != null && account.repaymentDay != null) {
             Text(
                 "账单日${account.billDay}号  还款日${account.repaymentDay}号",
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(start = 28.dp, top = 2.dp)
             )
         }
@@ -179,17 +179,20 @@ private fun CreditAccountItem(account: Account, onClick: () -> Unit) {
 private fun LoanAccountItem(account: Account, onClick: () -> Unit) {
     val remaining = (account.totalLoan ?: 0) - (account.alreadyPaid ?: 0)
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        LedgerRow {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(account.icon, Modifier.padding(end = 8.dp))
                 Text(account.name, style = MaterialTheme.typography.bodyLarge)
             }
-            Text("剩余 ${AmountFormatter.toDisplayWithSymbol(remaining)}", style = MaterialTheme.typography.titleSmall, color = ExpenseRed)
+            Text("剩余 ${AmountFormatter.toDisplayWithSymbol(remaining)}", style = MaterialTheme.typography.titleMedium, color = ExpenseRed)
         }
+        Text("总额 " + AmountFormatter.toDisplayWithSymbol(account.totalLoan ?: 0) +
+            "  已还 " + AmountFormatter.toDisplayWithSymbol(account.alreadyPaid ?: 0),
+            style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(start = 28.dp, top = 4.dp))
         if (account.monthlyPayment != null && account.repaymentDay != null) {
             Text(
                 "月供 ${AmountFormatter.toDisplayWithSymbol(account.monthlyPayment)}  每月${account.repaymentDay}号",
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(start = 28.dp, top = 2.dp)
             )
         }

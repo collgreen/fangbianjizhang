@@ -82,4 +82,32 @@ class BudgetRepositoryYearlyTest {
         val rows = listOf(total("2027-01", 1000_00))
         assertEquals(0L, yearly(rows, 2026))
     }
+
+    @Test
+    fun `annual total overrides only that calendar year and never becomes a monthly entry`() {
+        val history = listOf(total("2025-11", 100), total("2026", 5)).toHistory()
+        assertEquals(5L, history.yearly(2026))
+        assertEquals(100L, history.at(YearMonth.of(2026, 1)).total)
+        assertEquals(1200L, history.yearly(2027))
+        assertEquals(0L, listOf(total("2026", 5)).toHistory().at(YearMonth.of(2026, 12)).total)
+    }
+
+    @Test
+    fun `annual category replaces its monthly sum and leaves other categories intact`() {
+        val history = listOf(category("2026-01", 1, 100), category("2026-01", 2, 200),
+            total("2026-04", 0), category("2026", 1, 501), category("2026", 3, 300)).toHistory()
+        assertEquals(mapOf(1L to 501L, 2L to 600L, 3L to 300L), history.annual(2026).categories)
+        assertEquals(1401L, history.yearly(2026))
+        assertEquals(300L, history.at(YearMonth.of(2026, 1)).total)
+        assertEquals(0L, history.yearly(2027))
+    }
+
+    @Test
+    fun `annual fee adds once to unallocated monthly totals without entering any month`() {
+        val history = listOf(total("2026-01", 100_00), category("2026", 7, 365_05)).toHistory()
+        assertEquals(1565_05L, history.annual(2026).total)
+        assertEquals(mapOf(7L to 365_05L), history.annual(2026).categories)
+        assertEquals(100_00L, history.at(YearMonth.of(2026, 12)).total)
+        assertEquals(1200_00L, history.yearly(2027))
+    }
 }

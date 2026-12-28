@@ -2,6 +2,7 @@ package com.example.fangbianjizhang.testsupport
 
 import com.example.fangbianjizhang.domain.model.Account
 import com.example.fangbianjizhang.domain.model.AccountType
+import com.example.fangbianjizhang.domain.model.AccountCalibration
 import com.example.fangbianjizhang.domain.model.Calibration
 import com.example.fangbianjizhang.domain.model.changesTo
 import com.example.fangbianjizhang.domain.model.Transaction
@@ -54,6 +55,9 @@ class FakeAccountRepository(vararg accounts: Account) : AccountRepository {
     }
 
     private val history = mutableMapOf<Long, List<Calibration>>()
+    override fun allCalibrations() = flowOf(history.flatMap { (id, entries) ->
+        entries.map { AccountCalibration(get(id).name, id in deleted, it) }
+    }.sortedByDescending { it.entry.changedAt })
     override fun calibrations(id: Long) = flowOf(history[id].orEmpty())
     override suspend fun update(expected: Account, account: Account, reason: String?) {
         check(getActiveByIdOnce(expected.id) == expected)

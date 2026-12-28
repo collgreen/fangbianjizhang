@@ -1,6 +1,7 @@
 package com.example.fangbianjizhang.data.local.db.dao
 
 import androidx.room.Dao
+import androidx.room.Embedded
 import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Transaction
@@ -11,6 +12,12 @@ import com.example.fangbianjizhang.domain.model.Account
 import com.example.fangbianjizhang.domain.model.changesTo
 import com.example.fangbianjizhang.domain.repository.NetAsset
 import kotlinx.coroutines.flow.Flow
+
+data class CalibrationWithAccount(
+    val name: String,
+    val deleted: Boolean,
+    @Embedded val entry: CalibrationEntity
+)
 
 @Dao
 interface AccountDao {
@@ -30,8 +37,12 @@ interface AccountDao {
     @Insert
     suspend fun insert(entity: AccountEntity): Long
 
-    @Query("SELECT * FROM calibrations WHERE account_id = :id ORDER BY changed_at DESC, id DESC")
+    @Query("SELECT * FROM calibrations WHERE account_id = :id ORDER BY id DESC")
     fun calibrations(id: Long): Flow<List<CalibrationEntity>>
+
+    @Query("""SELECT a.name, a.is_deleted AS deleted, c.* FROM calibrations c
+        JOIN accounts a ON a.id = c.account_id ORDER BY c.id DESC""")
+    fun allCalibrations(): Flow<List<CalibrationWithAccount>>
 
     @Insert
     suspend fun insertCalibrations(entries: List<CalibrationEntity>)
